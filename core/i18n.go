@@ -193,6 +193,10 @@ type MsgKey string
 
 const (
 	MsgSharedHelp                   MsgKey = "shared_help"
+	MsgBugCollectHelp               MsgKey = "bug_collect_help"
+	MsgBugCollectDenied             MsgKey = "bug_collect_denied"
+	MsgBugCollectFailed             MsgKey = "bug_collect_failed"
+	MsgBugCollectSaved              MsgKey = "bug_collect_saved"
 	MsgSharedUnavailable            MsgKey = "shared_unavailable"
 	MsgSharedChatHome               MsgKey = "shared_chat_home"
 	MsgSharedHosts                  MsgKey = "shared_hosts"
@@ -788,6 +792,28 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "/switch_chat · 按工作區、最近記錄或封存找聊天\n/now · 查看目前聊天\n/switch_model · 為目前聊天換模型\n/switch_reasoning · 選擇目前聊天的推理等級\n/history more · 查看更早的聊天記錄",
 		LangJapanese:           "/switch_chat · ワークスペースや最近・アーカイブ済みのチャットを探す\n/now · 現在のチャットを表示\n/switch_model · このチャットのモデルを変更\n/switch_reasoning · 推論レベルを選ぶ\n/history more · 古い履歴を見る",
 		LangSpanish:            "/switch_chat · Busca en espacios, chats recientes y archivados\n/now · Muestra el chat actual\n/switch_model · Cambia el modelo de este chat\n/switch_reasoning · Elige el esfuerzo de razonamiento\n/history more · Lee el historial anterior",
+	},
+	MsgBugCollectHelp: {
+		LangEnglish: "/bug_collect · Download a diagnostic ZIP", LangChinese: "/bug_collect · 打包最近的故障日志",
+		LangTraditionalChinese: "/bug_collect · 打包最近的故障記錄", LangJapanese: "/bug_collect · 診断ログの ZIP を取得",
+		LangSpanish: "/bug_collect · Descarga un ZIP de diagnóstico",
+	},
+	MsgBugCollectDenied: {
+		LangEnglish: "Use the WeChat account bound to this bot to collect a diagnostic report.", LangChinese: "请用绑定此助手的微信账号收集故障日志。",
+		LangTraditionalChinese: "請用綁定此助理的微信帳號收集故障記錄。", LangJapanese: "このボットと連携している WeChat アカウントで診断ログを取得してください。",
+		LangSpanish: "Usa la cuenta de WeChat vinculada al bot para recopilar el informe.",
+	},
+	MsgBugCollectFailed: {
+		LangEnglish: "The diagnostic ZIP could not be sent. Please try /bug_collect again.", LangChinese: "诊断压缩包发送失败，请重试 /bug_collect。",
+		LangTraditionalChinese: "診斷壓縮檔傳送失敗，請重試 /bug_collect。", LangJapanese: "診断 ZIP を送信できませんでした。/bug_collect をもう一度実行してください。",
+		LangSpanish: "No se pudo enviar el ZIP de diagnóstico. Vuelve a usar /bug_collect.",
+	},
+	MsgBugCollectSaved: {
+		LangEnglish:            "WeChat file delivery failed. The diagnostic ZIP is saved on the bot host.\n%s",
+		LangChinese:            "微信文件发送失败，诊断包已保存在运行助手的电脑上。\n%s",
+		LangTraditionalChinese: "微信檔案傳送失敗，診斷包已儲存在執行助理的電腦上。\n%s",
+		LangJapanese:           "WeChat への送信に失敗しました。診断 ZIP はボットのホストに保存されています。\n%s",
+		LangSpanish:            "Falló el envío por WeChat. El ZIP se guardó en el equipo del bot.\n%s",
 	},
 	MsgSharedMenuExpired: {
 		LangEnglish: "The menu expired. Open it again to choose an option.", LangChinese: "菜单已过期，请重新打开后选择。",

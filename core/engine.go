@@ -361,6 +361,7 @@ type Engine struct {
 	sessions              *SessionManager
 	sharedChatMenus       sync.Map // session key -> *sharedChatMenu
 	sharedLiveWatches     sync.Map // sharedLiveWatchKey -> *sharedLiveWatch
+	bugLog                *BugLog
 	ctx                   context.Context
 	cancel                context.CancelFunc
 	i18n                  *I18n
@@ -1233,6 +1234,7 @@ func resolveDisabledCmds(cmds []string) map[string]bool {
 			}
 			m["switch_chat"], m["switch_model"], m["switch_reasoning"] = true, true, true
 			m["now"] = true
+			m["bug_collect"] = true
 			return m
 		}
 		if id := matchPrefix(c, builtinCommands); id != "" {
@@ -7388,6 +7390,10 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
 			cmdID = cmd
 		}
+	case "bug_collect":
+		if p.Name() == "weixin" {
+			cmdID = cmd
+		}
 	}
 
 	if cmdID != "" && e.commandDisabledFor(msg.UserID, cmdID) {
@@ -7427,6 +7433,8 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdSharedReasoning(p, msg, args)
 	case "now":
 		e.cmdSharedNow(p, msg)
+	case "bug_collect":
+		e.cmdBugCollect(p, msg)
 	case "name":
 		e.cmdName(p, msg, args)
 	case "current":
@@ -10256,6 +10264,9 @@ func (e *Engine) cmdHelp(p Platform, msg *Message) {
 		text := e.i18n.T(MsgHelp)
 		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
 			text = e.i18n.T(MsgSharedHelp) + "\n\n" + text
+		}
+		if owner, ok := p.(SharedChatPlatform); p.Name() == "weixin" && ok && owner.AllowsSharedChats(msg.UserID) {
+			text = e.i18n.T(MsgBugCollectHelp) + "\n\n" + text
 		}
 		e.reply(p, msg.ReplyCtx, text)
 		return

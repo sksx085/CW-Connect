@@ -102,6 +102,10 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 	if messageID == "" {
 		messageID = fmt.Sprint(time.Now().UnixNano())
 	}
+	operation := "queue"
+	if insert {
+		operation = "insert"
+	}
 	digest := sha256.Sum256([]byte(e.name + "\x00" + msg.SessionKey + "\x00" + messageID))
 	submitted, err := agent.SubmitSharedLive(ctx, threadID, settings, SharedLiveInput{
 		ID: fmt.Sprintf("weixin-%x", digest[:16]), Text: text, Insert: insert,
@@ -115,19 +119,22 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrSharedLiveNoActiveTurn):
+			slog.Info("shared Codex insert rejected", "project", e.name, "operation", operation, "reason", "no_active_turn")
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveNoTurn))
 		case errors.Is(err, ErrSharedLiveTurnUnavailable):
+			slog.Warn("shared Codex insert rejected", "project", e.name, "operation", operation, "reason", "turn_unavailable")
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveTurnUnavailable))
 		case errors.Is(err, ErrSharedAttachmentUpload):
-			slog.Warn("shared Codex attachment upload failed", "error", err)
+			slog.Warn("shared Codex attachment upload failed", "project", e.name, "operation", operation, "error", err)
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedAttachmentUploadFailed))
 		default:
-			slog.Warn("shared Codex message acknowledgement failed", "error", err)
+			slog.Warn("shared Codex message acknowledgement failed", "project", e.name, "operation", operation, "error", err)
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveUnconfirmed))
 		}
 		return true
 	}
 	msg.Content = text
+	slog.Info("shared Codex message accepted", "project", e.name, "operation", operation)
 	runMessageAccepted(msg)
 	session.TouchUserActivity()
 	e.sessions.Save()
@@ -159,7 +166,7 @@ func (e *Engine) showSharedLiveStatus(p Platform, msg *Message, session *Session
 	defer cancel()
 	snapshot, err := agent.ReadSharedLive(ctx, threadID)
 	if err != nil {
-		slog.Warn("read shared Codex live status", "error", err)
+		slog.Warn("read shared Codex live status", "project", e.name, "error", err)
 		e.ensureSharedLiveWatch(p, msg, session, agent, nil)
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveUnavailable))
 		return

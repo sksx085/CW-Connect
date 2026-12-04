@@ -344,6 +344,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	bugLog := core.NewBugLog(os.Getenv("CC_LOG_FILE"))
+	if logWriter == nil {
+		logWriter = io.MultiWriter(os.Stdout, bugLog)
+	}
 	setupLogger(cfg.Log.Level, logWriter)
 
 	// run_as_user preflight + isolation audit. MUST run before any engine
@@ -419,6 +423,7 @@ func main() {
 		}
 
 		engine := core.NewEngine(proj.Name, agent, platforms, sessionFile, lang)
+		engine.SetBugLog(bugLog)
 		// Wire display settings including show_context_indicator and reply_footer
 		// Global [display] config can be overridden by project-level settings
 		_, _, _, _, _, showCtx, showFooter, _ := config.EffectiveDisplay(cfg, &proj)
