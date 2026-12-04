@@ -378,7 +378,7 @@ func (p *Platform) persistTokens() {
 	if err != nil {
 		return
 	}
-	if err := os.WriteFile(p.tokensPath, out, 0o600); err != nil {
+	if err := core.AtomicWriteFile(p.tokensPath, out, 0o600); err != nil {
 		slog.Warn("weixin: save context tokens failed", "path", p.tokensPath, "error", err)
 	}
 }
@@ -930,6 +930,17 @@ func (p *Platform) ReconstructReplyCtx(sessionKey string) (any, error) {
 	return &replyContext{peerUserID: peer, contextToken: tok}, nil
 }
 
+func (p *Platform) RestoreSharedLiveReplyCtx(sessionKey, userID string) (any, error) {
+	if !p.AllowsSharedChats(userID) || sessionKey != sessionKeyPrefix+userID {
+		return nil, fmt.Errorf("weixin: saved Codex watch does not match the bound owner")
+	}
+	token := p.getContextToken(userID)
+	if token == "" {
+		return nil, fmt.Errorf("weixin: saved Codex watch has no reply context")
+	}
+	return &replyContext{peerUserID: userID, contextToken: token, inbound: true}, nil
+}
+
 // Weixin renders standard Markdown, so this platform intentionally does not
 // implement core.FormattingInstructionProvider. That optional interface exists
 // for platforms whose syntax deviates from standard Markdown (Slack mrkdwn,
@@ -937,10 +948,11 @@ func (p *Platform) ReconstructReplyCtx(sessionKey string) (any, error) {
 // DingTalk among them — likewise leave it unimplemented.
 
 var (
-	_ core.Platform                  = (*Platform)(nil)
-	_ core.ReplyContextReconstructor = (*Platform)(nil)
-	_ core.ImageSender               = (*Platform)(nil)
-	_ core.FileSender                = (*Platform)(nil)
-	_ core.TypingIndicator           = (*Platform)(nil)
-	_ core.AsyncRecoverablePlatform  = (*Platform)(nil)
+	_ core.Platform                       = (*Platform)(nil)
+	_ core.ReplyContextReconstructor      = (*Platform)(nil)
+	_ core.SharedLiveReplyContextRestorer = (*Platform)(nil)
+	_ core.ImageSender                    = (*Platform)(nil)
+	_ core.FileSender                     = (*Platform)(nil)
+	_ core.TypingIndicator                = (*Platform)(nil)
+	_ core.AsyncRecoverablePlatform       = (*Platform)(nil)
 )

@@ -2531,6 +2531,7 @@ func (e *Engine) onPlatformReady(p Platform) {
 	}
 	slog.Info("platform ready", "project", e.name, "platform", p.Name())
 	e.initPlatformCapabilities(p)
+	e.resumeSharedLiveWatches(p)
 }
 
 func (e *Engine) markPlatformReady(p Platform) bool {

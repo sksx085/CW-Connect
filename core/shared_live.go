@@ -26,6 +26,12 @@ type SharedLivePermissionAgent interface {
 	SetSharedLivePermission(context.Context, string, SharedChatPermission) error
 }
 
+// SharedLiveReplyContextRestorer restores an existing private message route
+// for notifications after the bridge process has restarted.
+type SharedLiveReplyContextRestorer interface {
+	RestoreSharedLiveReplyCtx(sessionKey, userID string) (any, error)
+}
+
 type SharedLiveSnapshot struct {
 	Status      string
 	WaitingFor  []string

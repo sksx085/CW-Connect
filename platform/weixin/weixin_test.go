@@ -19,6 +19,24 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
+func TestRestoreSharedLiveReplyContextChecksTheBoundOwner(t *testing.T) {
+	p := &Platform{allowFrom: "owner"}
+	p.setContextToken("owner", "fixture-token")
+	p.setContextToken("another", "unrelated-token")
+	ctx, err := p.RestoreSharedLiveReplyCtx(sessionKeyPrefix+"owner", "owner")
+	recovered, ok := ctx.(*replyContext)
+	if err != nil || !ok || !recovered.inbound || recovered.contextToken != "fixture-token" {
+		t.Fatal("could not recover the original reply route")
+	}
+	for _, attempt := range []struct{ key, user string }{
+		{sessionKeyPrefix + "another", "another"}, {sessionKeyPrefix + "another", "owner"},
+	} {
+		if _, err := p.RestoreSharedLiveReplyCtx(attempt.key, attempt.user); err == nil {
+			t.Fatal("accepted a watch for another recipient")
+		}
+	}
+}
+
 func TestBodyFromItemList_Text(t *testing.T) {
 	got := bodyFromItemList([]messageItem{
 		{Type: messageItemText, TextItem: &textItem{Text: "  hello  "}},

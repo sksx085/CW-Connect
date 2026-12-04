@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +46,15 @@ import (
 type sharedJourneyPlatform struct{ stubPlatformEngine }
 
 func (p *sharedJourneyPlatform) AllowsSharedChats(userID string) bool { return userID == "owner" }
+
+type restartingSharedJourneyPlatform struct{ *sharedJourneyPlatform }
+
+func (p *restartingSharedJourneyPlatform) RestoreSharedLiveReplyCtx(sessionKey, userID string) (any, error) {
+	if !p.AllowsSharedChats(userID) || sessionKey != "test:owner" {
+		return nil, errors.New("invalid saved owner route")
+	}
+	return "restored-reply", nil
+}
 
 type sharedJourneyAgent struct {
 	cujAgent
@@ -308,6 +318,86 @@ func TestCUJ_B13_SharedLiveQueueAndInsertFollowTheOriginalTurn(t *testing.T) {
 	t.Run("SameAppServer", testSharedLivePrimary)
 	t.Run("DifferentAppServer", testSharedLiveOtherWriter)
 	t.Run("SplitImageAndCaption", testSharedLiveImageCaption)
+	t.Run("RestartWhileRunning", testSharedLiveResumeDelivery)
+}
+
+func testSharedLiveResumeDelivery(t *testing.T) {
+	const key, thread = "test:owner", "desktop"
+	dir := t.TempDir()
+	agent := &sharedLiveJourneyAgent{
+		sharedJourneyAgent: &sharedJourneyAgent{dir: dir, chats: []SharedChat{
+			{ID: thread, Title: "Desktop task", WorkDir: dir},
+		}},
+		snapshots: map[string]SharedLiveSnapshot{
+			thread: {Status: "notLoaded", RecentTurns: []SharedLiveTurn{
+				{ID: "running-at-restart", Status: "unverified"},
+				{ID: "already-finished", Status: "completed"},
+			}},
+		},
+	}
+	p := &restartingSharedJourneyPlatform{&sharedJourneyPlatform{stubPlatformEngine{n: "test"}}}
+	store := filepath.Join(dir, "sessions.json")
+	start := func() *Engine {
+		t.Helper()
+		e := NewEngine("test", agent, []Platform{p}, store, LangEnglish)
+		if err := e.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = e.Stop() })
+		return e
+	}
+	e := start()
+	send := func(content string) {
+		e.ReceiveMessage(p, &Message{SessionKey: key, Platform: p.Name(), UserID: "owner", Content: content, ReplyCtx: "ctx"})
+	}
+	send("/switch_chat recent")
+	send("1")
+	send("Please continue the desktop chat")
+	if !strings.Contains(strings.Join(p.getSent(), "\n"), "Queued · position 1") {
+		t.Fatalf("expected a confirmed queue submission, got %v", p.getSent())
+	}
+	checkpoint := e.sharedLiveCheckpointPath(sharedLiveWatchKey{peer: key, thread: thread})
+	if saved, err := readSharedLiveCheckpoint(checkpoint); err != nil ||
+		!slices.Equal(saved.Seen, []string{"already-finished"}) {
+		t.Fatalf("expected a baseline before restarting, got %+v, %v", saved, err)
+	}
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	agent.mu.Lock()
+	agent.snapshots[thread] = SharedLiveSnapshot{Status: "notLoaded", RecentTurns: []SharedLiveTurn{
+		{ID: "finished-while-offline", Status: "completed"},
+		{ID: "running-at-restart", Status: "completed"},
+		{ID: "already-finished", Status: "completed"},
+	}}
+	agent.mu.Unlock()
+	e = start()
+	env := &cujEnv{t: t, engine: e, plat: &p.stubPlatformEngine}
+	env.waitFor("both completions delivered and recorded after startup", 2*time.Second, func() bool {
+		saved, err := readSharedLiveCheckpoint(checkpoint)
+		return err == nil && slices.Equal(saved.Seen, []string{"finished-while-offline", "running-at-restart", "already-finished"})
+	})
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	agent.mu.Lock()
+	agent.snapshots[thread] = SharedLiveSnapshot{Status: "notLoaded", RecentTurns: []SharedLiveTurn{
+		{ID: "next-turn", Status: "completed"},
+		{ID: "finished-while-offline", Status: "completed"},
+		{ID: "running-at-restart", Status: "completed"},
+	}}
+	agent.mu.Unlock()
+	e = start()
+	env.engine = e
+	env.waitFor("new completion delivered after another restart", 2*time.Second, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "Final reply for next-turn")
+	})
+	sent := strings.Join(p.getSent(), "\n")
+	if strings.Contains(sent, "Final reply for already-finished") ||
+		strings.Count(sent, "Final reply for finished-while-offline") != 1 ||
+		strings.Count(sent, "Final reply for running-at-restart") != 1 {
+		t.Fatalf("unexpected history replay or missing delivery: %s", sent)
+	}
 }
 
 func testSharedLivePrimary(t *testing.T) {
@@ -1993,6 +2083,7 @@ func TestCUJ_A5_FileReachesAgent(t *testing.T) {
 	agent := &cujAgent{}
 	dir := t.TempDir()
 	e := NewEngine("test", agent, []Platform{plat}, dir+"/sessions.json", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
 
 	msg := &Message{
 		SessionKey: "test:file", Platform: "test", MessageID: "f1",
@@ -2008,12 +2099,13 @@ func TestCUJ_A5_FileReachesAgent(t *testing.T) {
 		agent.mu.Lock()
 		n := len(agent.sessions)
 		agent.mu.Unlock()
-		if n > 0 {
+		current := e.sessions.FindByID(e.sessions.ActiveSessionID(msg.SessionKey))
+		if n > 0 && current != nil && !current.Busy() && len(plat.getSent()) > 0 {
 			return
 		}
 		select {
 		case <-deadline:
-			t.Fatal("agent never received the message with file attachment")
+			t.Fatal("agent did not complete the turn with a file attachment")
 		default:
 			time.Sleep(10 * time.Millisecond)
 		}

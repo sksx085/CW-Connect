@@ -299,7 +299,18 @@ func (e *Engine) ensureSharedLiveWatch(p Platform, msg *Message, session *Sessio
 		}
 		existing, loaded := e.sharedLiveWatches.LoadOrStore(key, candidate)
 		if !loaded {
-			go e.watchSharedLive(candidate, initial)
+			var seen map[string]bool
+			if saved := e.loadSharedLiveCheckpoint(candidate); saved != nil {
+				seen = make(map[string]bool, len(saved.Seen))
+				for _, id := range saved.Seen {
+					seen[id] = true
+				}
+			} else if initial != nil {
+				seen = sharedLiveSeenTurns(*initial)
+				// Save the baseline before the caller can add a new turn.
+				e.saveSharedLiveCheckpoint(candidate, *initial, seen)
+			}
+			go e.watchSharedLive(candidate, initial, seen)
 			return
 		}
 		watch := existing.(*sharedLiveWatch)
@@ -316,27 +327,29 @@ func (e *Engine) ensureSharedLiveWatch(p Platform, msg *Message, session *Sessio
 	}
 }
 
-func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot) {
-	defer e.sharedLiveWatches.CompareAndDelete(w.key, w)
+func sharedLiveSeenTurns(snapshot SharedLiveSnapshot) map[string]bool {
 	seen := make(map[string]bool)
-	baseline := func(snapshot SharedLiveSnapshot) {
-		for _, turn := range snapshot.RecentTurns {
-			if endedSharedLiveTurn(turn.Status) != "" {
-				seen[turn.ID] = true
-			}
+	for _, turn := range snapshot.RecentTurns {
+		if turn.ID != "" && endedSharedLiveTurn(turn.Status) != "" {
+			seen[turn.ID] = true
 		}
 	}
+	return seen
+}
+
+func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot, seen map[string]bool) {
+	defer e.sharedLiveWatches.CompareAndDelete(w.key, w)
 	var lastState MsgKey
 	var lastTurnID string
 	if initial != nil {
-		baseline(*initial)
 		lastState = sharedLiveState(*initial)
 		if len(initial.RecentTurns) > 0 {
 			lastTurnID = initial.RecentTurns[0].ID
 		}
 	}
 	var feedback sharedLiveFeedback
-	hadSnapshot := initial != nil
+	hadSnapshot := seen != nil
+	firstSnapshot := initial == nil
 	retryDelay := 4 * time.Second
 	for e.ctx.Err() == nil {
 		err := w.agent.WatchSharedLive(e.ctx, w.key.thread, func(snapshot SharedLiveSnapshot) bool {
@@ -344,9 +357,9 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 				return false
 			}
 			state := sharedLiveState(snapshot)
-			firstSnapshot := !hadSnapshot
 			if !hadSnapshot {
-				baseline(snapshot)
+				seen = sharedLiveSeenTurns(snapshot)
+				e.saveSharedLiveCheckpoint(w, snapshot, seen)
 				lastState, hadSnapshot = state, true
 			}
 			w.mu.Lock()
@@ -369,6 +382,9 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 					sent := e.reportSharedLiveCompletion(w, replyCtx, title, turn, outcome, reported)
 					delivered = delivered && sent
 					seen[turn.ID] = sent
+					if sent {
+						e.saveSharedLiveCheckpoint(w, snapshot, seen)
+					}
 				}
 			}
 			selected := e.sessions.ActiveSessionID(w.key.peer) == w.sessionID
@@ -401,12 +417,15 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 				feedback.lastAt = now
 			}
 			lastTurnID = current.ID
+			firstSnapshot = false
 			retryDelay = 4 * time.Second
-			if !selected && delivered && snapshot.Pending == 0 && snapshot.Status != "active" && time.Since(touched) > time.Minute {
+			if !selected && delivered && snapshot.Pending == 0 && snapshot.Status != "active" &&
+				current.Status != "unverified" && current.Status != "inProgress" && time.Since(touched) > time.Minute {
 				w.mu.Lock()
 				defer w.mu.Unlock()
 				if e.sessions.ActiveSessionID(w.key.peer) != w.sessionID && time.Since(w.touched) > time.Minute {
 					w.closed = true
+					e.removeSharedLiveCheckpoint(w)
 					return false
 				}
 			}
@@ -441,6 +460,7 @@ func (e *Engine) reportSharedLiveCompletion(w *sharedLiveWatch, replyCtx any, ti
 		reply, err = w.agent.SharedLiveReply(ctx, w.key.thread, turn.ID)
 		if err != nil {
 			slog.Warn("read finished shared Codex response", "error", err)
+			return false
 		}
 	}
 	status := e.i18n.T(outcome)
