@@ -12,9 +12,12 @@ import (
 	"time"
 )
 
+const maxSharedProgressUpdatesPerTurn = 2
+
 type sharedLiveFeedback struct {
 	turnID   string
 	lastAt   time.Time
+	sent     int
 	baseline SharedLiveProgress
 	reported SharedLiveProgress
 }
@@ -39,6 +42,9 @@ func (f *sharedLiveFeedback) progressForUpdate(now time.Time, turn SharedLiveTur
 			// new activity before reporting previously saved progress.
 			f.baseline = turn.Progress
 		}
+	}
+	if f.sent >= maxSharedProgressUpdatesPerTurn {
+		return SharedLiveProgress{}, false
 	}
 	progress := turn.Progress.since(f.reported)
 	if recordedElsewhere && (progress == (SharedLiveProgress{}) || turn.Progress.since(f.baseline) == (SharedLiveProgress{})) {
@@ -448,6 +454,7 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 				if progress, ready := feedback.progressForUpdate(now, current, interval, recordedElsewhere, firstSnapshot || current.ID == lastTurnID); ready {
 					hint = hint && !e.commandDisabledFor(w.userID, "progress")
 					if e.reportSharedLiveProgress(w, replyCtx, title, progress, hint) {
+						feedback.sent++
 						feedback.reported = feedback.reported.merge(current.Progress)
 						feedback.baseline = SharedLiveProgress{}
 					}

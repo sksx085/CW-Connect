@@ -39,6 +39,7 @@ const (
 	// burst_window_secs platform options.
 	defaultBurstLimit      = 4     // max separate messages per window
 	defaultBurstWindowSecs = 86400 // window length (24h: ilink budgets ~5-6 sends/day)
+	defaultReplyTokenLimit = 5     // max separate replies per inbound context_token before requiring a new user message
 	// typingTicketTTL is how long a cached typing ticket remains valid.
 	typingTicketTTL = 10 * time.Minute
 	// typingRepeatInterval is how often to resend the typing status to keep it alive.
@@ -141,10 +142,12 @@ type Platform struct {
 	typingTickets map[string]typingTicketEntry // peerUserID → cached ticket
 
 	// Send-volume quota guarding against ilink's burst throttle (see constants).
-	sendQuotaMu     sync.Mutex
-	sendQuotaTimes  []time.Time
-	sendQuotaLimit  int
-	sendQuotaWindow time.Duration
+	sendQuotaMu      sync.Mutex
+	sendQuotaTimes   []time.Time
+	sendQuotaLimit   int
+	sendQuotaWindow  time.Duration
+	replyTokenLimit  int
+	replyTokenCounts map[string]int
 }
 
 type typingTicketEntry struct {
@@ -241,6 +244,13 @@ func New(opts map[string]any) (core.Platform, error) {
 	if burstWindow <= 0 {
 		burstWindow = defaultBurstWindowSecs
 	}
+	replyTokenLimit := defaultReplyTokenLimit
+	if _, hasReplyLimit := opts["reply_token_limit"]; hasReplyLimit {
+		replyTokenLimit = pickInt(opts["reply_token_limit"])
+		if replyTokenLimit < 0 {
+			replyTokenLimit = 0
+		}
+	}
 
 	// dedup_enabled (default true) and dedup_window_seconds (default 300s, the
 	// legacy value) — see issue #1667. ilink can retransmit the same message_id
@@ -269,10 +279,19 @@ func New(opts map[string]any) (core.Platform, error) {
 		dedupEnabled:    dedupEnabled,
 		dedup:           core.NewMessageDedup(time.Duration(dedupWindow) * time.Second),
 		typingTickets:   make(map[string]typingTicketEntry),
-		sendQuotaLimit:  burstLimit,
-		sendQuotaWindow: time.Duration(burstWindow) * time.Second,
+		sendQuotaLimit:   burstLimit,
+		sendQuotaWindow:  time.Duration(burstWindow) * time.Second,
+		replyTokenLimit:  replyTokenLimit,
+		replyTokenCounts: make(map[string]int),
 	}
 	p.api = newAPIClient(baseURL, token, routeTag, httpClient)
+	if _, hasInterval := opts["send_interval_ms"]; hasInterval {
+		ms := pickInt(opts["send_interval_ms"])
+		if ms < 0 {
+			ms = 0
+		}
+		p.api.minSendInterval = time.Duration(ms) * time.Millisecond
+	}
 
 	if stateDir != "" {
 		if err := os.MkdirAll(stateDir, 0o755); err != nil {
@@ -836,6 +855,40 @@ func (p *Platform) OutboundBackoffUntil() time.Time {
 	return p.api.outboundBackoffUntil()
 }
 
+func (p *Platform) checkReplyTokenBudget(token string) error {
+	token = strings.TrimSpace(token)
+	if p.replyTokenLimit <= 0 || token == "" {
+		return nil
+	}
+	p.sendQuotaMu.Lock()
+	used := p.replyTokenCounts[token]
+	p.sendQuotaMu.Unlock()
+	if used >= p.replyTokenLimit {
+		slog.Warn("weixin: reply_token_budget_exceeded",
+			"used", used,
+			"limit", p.replyTokenLimit,
+			"hint", "stopping outbound messages on this context_token to avoid ilink ret=-2 rate-limit penalty; waiting for a fresh user message",
+		)
+		return fmt.Errorf("weixin: reply budget exhausted (%d replies on current context_token; send a new message to continue)", p.replyTokenLimit)
+	}
+	return nil
+}
+
+func (p *Platform) recordReplyTokenSend(token string) {
+	token = strings.TrimSpace(token)
+	if p.replyTokenLimit <= 0 || token == "" {
+		return
+	}
+	p.sendQuotaMu.Lock()
+	if p.replyTokenCounts == nil {
+		p.replyTokenCounts = make(map[string]int)
+	} else if len(p.replyTokenCounts) > 256 {
+		clear(p.replyTokenCounts)
+	}
+	p.replyTokenCounts[token]++
+	p.sendQuotaMu.Unlock()
+}
+
 func (p *Platform) sendChunks(ctx context.Context, replyCtx any, content string, path sendPath) error {
 	rc, ok := replyCtx.(*replyContext)
 	if !ok || rc == nil {
@@ -856,6 +909,11 @@ func (p *Platform) sendChunks(ctx context.Context, replyCtx any, content string,
 	}
 	if strings.TrimSpace(content) == "" {
 		return nil
+	}
+	if path == sendPathReply {
+		if err := p.checkReplyTokenBudget(rc.contextToken); err != nil {
+			return err
+		}
 	}
 	chunks := core.SplitMessageCodeFenceAware(content, maxWeixinChunk)
 	total := len(chunks)
@@ -886,6 +944,9 @@ func (p *Platform) sendChunks(ctx context.Context, replyCtx any, content string,
 			}
 			return fmt.Errorf("weixin: send chunk %d/%d: %w", i+1, total, err)
 		}
+	}
+	if path == sendPathReply {
+		p.recordReplyTokenSend(rc.contextToken)
 	}
 	return nil
 }

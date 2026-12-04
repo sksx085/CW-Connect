@@ -95,3 +95,31 @@ func TestSharedLiveProgressHintIsSentOnce(t *testing.T) {
 		t.Fatal("progress hint state was not saved")
 	}
 }
+
+func TestSharedLiveProgressCapsUpdatesPerTurn(t *testing.T) {
+	now := time.Unix(8000, 0)
+	interval := defaultSharedProgressInterval
+	var feedback sharedLiveFeedback
+	turn := SharedLiveTurn{ID: "long-turn", Status: "inProgress", Progress: SharedLiveProgress{Commands: 1}}
+	if _, ready := feedback.progressForUpdate(now, turn, interval, false, false); ready {
+		t.Fatal("initial snapshot should not fire progress immediately")
+	}
+	for i := 1; i <= maxSharedProgressUpdatesPerTurn; i++ {
+		turn.Progress.Commands++
+		if _, ready := feedback.progressForUpdate(now.Add(time.Duration(i)*interval), turn, interval, false, true); !ready {
+			t.Fatalf("update %d should be allowed", i)
+		}
+		feedback.sent++
+	}
+	turn.Progress.Commands++
+	if _, ready := feedback.progressForUpdate(now.Add(time.Duration(maxSharedProgressUpdatesPerTurn+1)*interval), turn, interval, false, true); ready {
+		t.Fatal("progress updates should stop after hitting per-turn cap")
+	}
+	nextTurn := SharedLiveTurn{ID: "next-turn", Status: "inProgress", Progress: SharedLiveProgress{Commands: 1}}
+	if _, ready := feedback.progressForUpdate(now.Add(time.Duration(maxSharedProgressUpdatesPerTurn+2)*interval), nextTurn, interval, false, false); ready {
+		t.Fatal("first snapshot of next turn should reset baseline without sending")
+	}
+	if _, ready := feedback.progressForUpdate(now.Add(time.Duration(maxSharedProgressUpdatesPerTurn+3)*interval), nextTurn, interval, false, true); !ready {
+		t.Fatal("new turn should reset the per-turn progress cap")
+	}
+}

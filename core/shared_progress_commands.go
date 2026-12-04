@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const defaultSharedProgressInterval = 30 * time.Second
+const defaultSharedProgressInterval = 180 * time.Second
 
 func (e *Engine) sharedProgressSettings(peer string) (interval time.Duration, showHint bool) {
 	meta := e.sessions.GetUserMeta(peer)

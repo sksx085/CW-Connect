@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ const (
 
 	defaultLongPollTimeout = 35 * time.Second
 	defaultAPITimeout      = 15 * time.Second
+	defaultSendInterval    = 2 * time.Second
 
 	// maxIlinkHTTPResponseBody caps JSON response size (getUpdates may batch many msgs).
 	maxIlinkHTTPResponseBody = 64 << 20
@@ -44,6 +46,21 @@ type apiClient struct {
 	sendBackoffUntil atomic.Int64
 	sendBackoffPath  string
 	sendBackoff      time.Duration
+	minSendInterval  time.Duration
+	lastSendAt       time.Time
+}
+
+func isLoopbackBaseURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func newAPIClient(baseURL, token, routeTag string, httpClient *http.Client) *apiClient {
@@ -54,12 +71,17 @@ func newAPIClient(baseURL, token, routeTag string, httpClient *http.Client) *api
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultAPITimeout}
 	}
+	minInterval := defaultSendInterval
+	if isLoopbackBaseURL(baseURL) {
+		minInterval = 0
+	}
 	return &apiClient{
-		baseURL:     baseURL,
-		token:       strings.TrimSpace(token),
-		routeTag:    strings.TrimSpace(routeTag),
-		httpClient:  httpClient,
-		sendBackoff: time.Duration(defaultBurstWindowSecs) * time.Second,
+		baseURL:         baseURL,
+		token:           strings.TrimSpace(token),
+		routeTag:        strings.TrimSpace(routeTag),
+		httpClient:      httpClient,
+		sendBackoff:     time.Duration(defaultBurstWindowSecs) * time.Second,
+		minSendInterval: minInterval,
 	}
 }
 
@@ -224,12 +246,27 @@ func (c *apiClient) sendMessage(ctx context.Context, msg *sendMessageReq) error 
 	if err := c.checkSendBackoff(); err != nil {
 		return err
 	}
+	if c.minSendInterval > 0 && !c.lastSendAt.IsZero() {
+		if wait := c.minSendInterval - time.Since(c.lastSendAt); wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			if err := c.checkSendBackoff(); err != nil {
+				return err
+			}
+		}
+	}
 	msg.BaseInfo = baseInfo{ChannelVersion: channelVersion}
 	payload, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
 	raw, err := c.post(ctx, "ilink/bot/sendmessage", payload, 0, "sendMessage")
+	c.lastSendAt = time.Now()
 	if err != nil {
 		return err
 	}

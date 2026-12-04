@@ -1118,11 +1118,11 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish: "/progress · Consulta o cambia el intervalo de avisos",
 	},
 	MsgSharedProgressUsage: {
-		LangEnglish:            "Send /progress 60 for one-minute updates, /progress off to pause them, or /progress default to restore 30 seconds.",
-		LangChinese:            "发 /progress 60 改为每分钟提醒，发 /progress off 关闭过程提醒，发 /progress default 恢复 30 秒。",
-		LangTraditionalChinese: "傳 /progress 60 改為每分鐘提醒、/progress off 關閉過程提醒，或 /progress default 恢復 30 秒。",
-		LangJapanese:           "/progress 60 で 1 分間隔、/progress off で進捗通知を停止、/progress default で 30 秒に戻せます。",
-		LangSpanish:            "Envía /progress 60 para avisos cada minuto, /progress off para pausarlos o /progress default para volver a 30 segundos.",
+		LangEnglish:            "Send /progress 60 for one-minute updates, /progress off to pause them, or /progress default to restore 180 seconds.",
+		LangChinese:            "发 /progress 60 改为每分钟提醒，发 /progress off 关闭过程提醒，发 /progress default 恢复 180 秒。",
+		LangTraditionalChinese: "傳 /progress 60 改為每分鐘提醒、/progress off 關閉過程提醒，或 /progress default 恢復 180 秒。",
+		LangJapanese:           "/progress 60 で 1 分間隔、/progress off で進捗通知を停止、/progress default で 180 秒に戻せます。",
+		LangSpanish:            "Envía /progress 60 para avisos cada minuto, /progress off para pausarlos o /progress default para volver a 180 segundos.",
 	},
 	MsgSharedProgressEvery: {
 		LangEnglish:            "This assistant sends updates about every %d seconds while Codex is working.",

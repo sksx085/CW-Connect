@@ -732,7 +732,7 @@ func TestCUJ_B15_SharedProgressIntervalFollowsTheWeChatPeer(t *testing.T) {
 			t.Fatalf("After %q, wanted %q, got %q", content, want, got)
 		}
 	}
-	send("/progress", "约每 30 秒")
+	send("/progress", "约每 180 秒")
 	send("/progress 60", "约每 60 秒")
 	send("/switch_chat recent", "Current task")
 	send("1", "已切到")
@@ -743,7 +743,7 @@ func TestCUJ_B15_SharedProgressIntervalFollowsTheWeChatPeer(t *testing.T) {
 	send("/progress", "约每 60 秒")
 	send("/progress off", "处理结束后会发结果")
 	send("/progress 0", "过程提醒已关闭")
-	send("/progress default", "约每 30 秒")
+	send("/progress default", "约每 180 秒")
 }
 
 func testSharedLiveOtherWriter(t *testing.T) {

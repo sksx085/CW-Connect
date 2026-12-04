@@ -990,3 +990,60 @@ func TestSend_ReconstructedReplyCtxStillCountsAsPush(t *testing.T) {
 		t.Fatalf("push budget counter = %d, want 1", got)
 	}
 }
+
+func TestSend_PerContextTokenReplyBudgetAndPacing(t *testing.T) {
+	var sendCalls atomic.Int32
+	var mu sync.Mutex
+	var timestamps []time.Time
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/ilink/bot/sendmessage") {
+			sendCalls.Add(1)
+			mu.Lock()
+			timestamps = append(timestamps, time.Now())
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ret":0}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	plat, err := New(map[string]any{
+		"token":             "t",
+		"base_url":          srv.URL,
+		"reply_token_limit": 2,
+		"send_interval_ms":  40,
+	})
+	if err != nil {
+		t.Fatalf("New error = %v", err)
+	}
+	p := plat.(*Platform)
+	ctx := t.Context()
+
+	msg1 := inboundText(t, p, "user-1", 101, "first question")
+	if err := p.Send(ctx, msg1.ReplyCtx, "reply 1"); err != nil {
+		t.Fatalf("reply 1 failed: %v", err)
+	}
+	if err := p.Send(ctx, msg1.ReplyCtx, "reply 2"); err != nil {
+		t.Fatalf("reply 2 failed: %v", err)
+	}
+	if err := p.Send(ctx, msg1.ReplyCtx, "reply 3"); err == nil || !strings.Contains(err.Error(), "reply budget exhausted") {
+		t.Fatalf("reply 3 error = %v, want reply budget exhausted", err)
+	}
+	if got := sendCalls.Load(); got != 2 {
+		t.Fatalf("sendCalls = %d, want 2 (over-budget reply must not hit gateway)", got)
+	}
+
+	// Fresh user message brings a new context_token and immediately resumes.
+	msg2 := inboundText(t, p, "user-1", 102, "second question")
+	if err := p.Send(ctx, msg2.ReplyCtx, "reply on fresh token"); err != nil {
+		t.Fatalf("reply on fresh token failed: %v", err)
+	}
+	if got := sendCalls.Load(); got != 3 {
+		t.Fatalf("sendCalls = %d, want 3", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(timestamps) >= 2 && timestamps[1].Sub(timestamps[0]) < 30*time.Millisecond {
+		t.Fatalf("expected pacing >= 30ms between sends, got %v", timestamps[1].Sub(timestamps[0]))
+	}
+}
