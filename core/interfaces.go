@@ -54,6 +54,12 @@ type ReplyContextReconstructor interface {
 	ReconstructReplyCtx(sessionKey string) (any, error)
 }
 
+// OutboundBackoffReporter reports when the platform can try delivery again
+// after its provider declined a send.
+type OutboundBackoffReporter interface {
+	OutboundBackoffUntil() time.Time
+}
+
 // RelayGroupVisibilityTarget is an optional interface for platforms that
 // want to customise the session key used when echoing relay request /
 // response messages into the group chat for visibility.  Platforms that

@@ -47,9 +47,8 @@ const (
 
 // sendPath labels the call site that reaches the outbound API so the burst
 // budget can be scoped to where ilink actually throttles us (issue #1742).
-//   - sendPathReply: reactive reply to an inbound user message. The gateway
-//     does not throttle replies on interactive deployments, so the push-path
-//     budget must NOT consume them. This covers Reply and also Send with a
+//   - sendPathReply: reactive reply to an inbound user message. Replies have
+//     their own path outside the local proactive-push budget. This covers Reply and also Send with a
 //     reply context taken from an inbound message: the engine sends a turn's
 //     answer through Send (issue #1937).
 //   - sendPathPush: proactive push (cron / timer / file transfer / SendImage /
@@ -283,6 +282,9 @@ func New(opts map[string]any) (core.Platform, error) {
 		p.tokensPath = filepath.Join(stateDir, "context_tokens.json")
 		p.loadSyncBuf()
 		p.loadTokens()
+		p.api.loadSendBackoff(filepath.Join(stateDir, "send_cooldown_until"), p.sendQuotaWindow)
+	} else {
+		p.api.loadSendBackoff("", p.sendQuotaWindow)
 	}
 
 	return p, nil
@@ -655,11 +657,8 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// Reply sends a reactive text reply to an inbound user message. Replies bypass
-// the push-path burst budget (issue #1742): the gateway does not throttle
-// replies on interactive deployments, and counting them against the push
-// budget silently bricked weixin bots at 4 replies per 24h after the v1.5.0
-// default landed.
+// Reply sends a reactive text reply to an inbound user message. It uses the
+// reply path, with the same gateway cooldown as proactive sends.
 func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) error {
 	return p.sendChunks(ctx, replyCtx, content, sendPathReply)
 }
@@ -785,19 +784,16 @@ func (p *Platform) refreshTypingTicket(ctx context.Context, peerID, contextToken
 // throttled bot. Configure via burst_limit / burst_window_secs platform
 // options. A limit of 0 disables the quota.
 //
-// The quota is intentionally scoped to the PUSH path (proactive cron/timer and
-// outbound media). The REPLY path bypasses it entirely: the gateway does not
-// throttle replies on interactive deployments, and counting them against the
-// push budget silently bricked weixin bots at 4 replies per 24h after the
-// v1.5.0 default landed (issue #1742). File transfers count as push because
-// they hit the same outbound API. See sendPath values below.
+// The local quota covers proactive pushes and outbound media. Replies share
+// the gateway cooldown while keeping interactive traffic outside the
+// proactive quota (issue #1742).
 func (p *Platform) checkSendQuota(ctx context.Context, path sendPath) error {
+	if p.api != nil {
+		if err := p.api.checkSendBackoff(); err != nil {
+			return err
+		}
+	}
 	if path == sendPathReply {
-		// Replies are never throttled by ilink in practice; applying the
-		// push-path budget to replies would block interactive conversations
-		// the moment the proactive-push budget is exhausted. The fixed-cost
-		// window-bucket logic is also wrong for replies: a user can easily
-		// exchange >4 messages in a day on a busy chat. Issue #1742.
 		return nil
 	}
 	if p.sendQuotaLimit <= 0 || p.sendQuotaWindow <= 0 {
@@ -829,6 +825,15 @@ func (p *Platform) checkSendQuota(ctx context.Context, path sendPath) error {
 	p.sendQuotaTimes = append(p.sendQuotaTimes, now)
 	p.sendQuotaMu.Unlock()
 	return nil
+}
+
+// OutboundBackoffUntil lets delivery queues hold pending replies locally
+// while the provider is refusing outbound messages.
+func (p *Platform) OutboundBackoffUntil() time.Time {
+	if p.api == nil {
+		return time.Time{}
+	}
+	return p.api.outboundBackoffUntil()
 }
 
 func (p *Platform) sendChunks(ctx context.Context, replyCtx any, content string, path sendPath) error {

@@ -350,6 +350,10 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 	var feedback sharedLiveFeedback
 	hadSnapshot := seen != nil
 	firstSnapshot := initial == nil
+	backoff, hasBackoff := w.platform.(OutboundBackoffReporter)
+	outboundPaused := func() bool {
+		return hasBackoff && time.Now().Before(backoff.OutboundBackoffUntil())
+	}
 	retryDelay := 4 * time.Second
 	for e.ctx.Err() == nil {
 		err := w.agent.WatchSharedLive(e.ctx, w.key.thread, func(snapshot SharedLiveSnapshot) bool {
@@ -361,6 +365,9 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 				seen = sharedLiveSeenTurns(snapshot)
 				e.saveSharedLiveCheckpoint(w, snapshot, seen)
 				lastState, hadSnapshot = state, true
+			}
+			if outboundPaused() {
+				return true
 			}
 			w.mu.Lock()
 			replyCtx, touched := w.replyCtx, w.touched
@@ -384,6 +391,8 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 					seen[turn.ID] = sent
 					if sent {
 						e.saveSharedLiveCheckpoint(w, snapshot, seen)
+					} else if outboundPaused() {
+						return true
 					}
 				}
 			}

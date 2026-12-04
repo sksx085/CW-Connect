@@ -38,6 +38,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -47,7 +48,19 @@ type sharedJourneyPlatform struct{ stubPlatformEngine }
 
 func (p *sharedJourneyPlatform) AllowsSharedChats(userID string) bool { return userID == "owner" }
 
-type restartingSharedJourneyPlatform struct{ *sharedJourneyPlatform }
+type restartingSharedJourneyPlatform struct {
+	*sharedJourneyPlatform
+	backoffUntil  atomic.Int64
+	pauseObserved atomic.Bool
+}
+
+func (p *restartingSharedJourneyPlatform) OutboundBackoffUntil() time.Time {
+	if timestamp := p.backoffUntil.Load(); timestamp != 0 {
+		p.pauseObserved.Store(true)
+		return time.Unix(0, timestamp)
+	}
+	return time.Time{}
+}
 
 func (p *restartingSharedJourneyPlatform) RestoreSharedLiveReplyCtx(sessionKey, userID string) (any, error) {
 	if !p.AllowsSharedChats(userID) || sessionKey != "test:owner" {
@@ -334,8 +347,9 @@ func testSharedLiveResumeDelivery(t *testing.T) {
 				{ID: "already-finished", Status: "completed"},
 			}},
 		},
+		updates: map[string]chan SharedLiveSnapshot{thread: make(chan SharedLiveSnapshot, 1)},
 	}
-	p := &restartingSharedJourneyPlatform{&sharedJourneyPlatform{stubPlatformEngine{n: "test"}}}
+	p := &restartingSharedJourneyPlatform{sharedJourneyPlatform: &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}}
 	store := filepath.Join(dir, "sessions.json")
 	start := func() *Engine {
 		t.Helper()
@@ -365,15 +379,23 @@ func testSharedLiveResumeDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent.mu.Lock()
-	agent.snapshots[thread] = SharedLiveSnapshot{Status: "notLoaded", RecentTurns: []SharedLiveTurn{
+	finished := SharedLiveSnapshot{Status: "notLoaded", RecentTurns: []SharedLiveTurn{
 		{ID: "finished-while-offline", Status: "completed"},
 		{ID: "running-at-restart", Status: "completed"},
 		{ID: "already-finished", Status: "completed"},
 	}}
+	agent.snapshots[thread] = finished
 	agent.mu.Unlock()
+	p.backoffUntil.Store(time.Now().Add(time.Hour).UnixNano())
 	e = start()
 	env := &cujEnv{t: t, engine: e, plat: &p.stubPlatformEngine}
-	env.waitFor("both completions delivered and recorded after startup", 2*time.Second, func() bool {
+	env.waitFor("saved watch observed the outbound cooldown", 2*time.Second, p.pauseObserved.Load)
+	if strings.Contains(strings.Join(p.getSent(), "\n"), "Final reply for") {
+		t.Fatalf("a completion was sent during the cooldown: %v", p.getSent())
+	}
+	p.backoffUntil.Store(0)
+	agent.updates[thread] <- finished
+	env.waitFor("both completions delivered and recorded after the cooldown", 2*time.Second, func() bool {
 		saved, err := readSharedLiveCheckpoint(checkpoint)
 		return err == nil && slices.Equal(saved.Seen, []string{"finished-while-offline", "running-at-restart", "already-finished"})
 	})

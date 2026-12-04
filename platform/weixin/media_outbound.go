@@ -59,6 +59,9 @@ func (p *Platform) uploadToWeixinCDN(ctx context.Context, to string, plaintext [
 	if strings.TrimSpace(p.cdnBaseURL) == "" {
 		return nil, fmt.Errorf("weixin: cdn_base_url is empty")
 	}
+	if err := p.api.checkSendBackoff(); err != nil {
+		return nil, err
+	}
 	rawSize := len(plaintext)
 	aesKey := make([]byte, 16)
 	if _, err := rand.Read(aesKey); err != nil {

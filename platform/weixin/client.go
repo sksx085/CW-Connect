@@ -12,8 +12,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 const (
@@ -34,6 +39,11 @@ type apiClient struct {
 	token      string
 	routeTag   string
 	httpClient *http.Client
+
+	sendMu           sync.Mutex
+	sendBackoffUntil atomic.Int64
+	sendBackoffPath  string
+	sendBackoff      time.Duration
 }
 
 func newAPIClient(baseURL, token, routeTag string, httpClient *http.Client) *apiClient {
@@ -45,10 +55,56 @@ func newAPIClient(baseURL, token, routeTag string, httpClient *http.Client) *api
 		httpClient = &http.Client{Timeout: defaultAPITimeout}
 	}
 	return &apiClient{
-		baseURL:    baseURL,
-		token:      strings.TrimSpace(token),
-		routeTag:   strings.TrimSpace(routeTag),
-		httpClient: httpClient,
+		baseURL:     baseURL,
+		token:       strings.TrimSpace(token),
+		routeTag:    strings.TrimSpace(routeTag),
+		httpClient:  httpClient,
+		sendBackoff: time.Duration(defaultBurstWindowSecs) * time.Second,
+	}
+}
+
+func (c *apiClient) loadSendBackoff(path string, window time.Duration) {
+	c.sendBackoffPath = path
+	if window > 0 {
+		c.sendBackoff = window
+	}
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		var until time.Time
+		until, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
+		if err == nil && time.Now().Before(until) {
+			c.sendBackoffUntil.Store(until.UnixNano())
+		}
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("weixin: read outbound cooldown", "error", err)
+	}
+}
+
+func (c *apiClient) outboundBackoffUntil() time.Time {
+	if timestamp := c.sendBackoffUntil.Load(); timestamp != 0 {
+		return time.Unix(0, timestamp)
+	}
+	return time.Time{}
+}
+
+func (c *apiClient) checkSendBackoff() error {
+	if until := c.outboundBackoffUntil(); time.Now().Before(until) {
+		return fmt.Errorf("weixin: outbound delivery cooling down after ilink ret=-2 until %s", until.Format(time.RFC3339))
+	}
+	return nil
+}
+
+func (c *apiClient) beginSendBackoff() {
+	until := time.Now().Add(c.sendBackoff)
+	c.sendBackoffUntil.Store(until.UnixNano())
+	if c.sendBackoffPath != "" {
+		if err := core.AtomicWriteFile(c.sendBackoffPath, []byte(until.Format(time.RFC3339Nano)+"\n"), 0o600); err != nil {
+			slog.Warn("weixin: persist outbound cooldown", "error", err)
+		}
 	}
 }
 
@@ -163,6 +219,11 @@ func (c *apiClient) sendMessage(ctx context.Context, msg *sendMessageReq) error 
 	if msg == nil {
 		return fmt.Errorf("weixin: sendMessage: nil request")
 	}
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if err := c.checkSendBackoff(); err != nil {
+		return err
+	}
 	msg.BaseInfo = baseInfo{ChannelVersion: channelVersion}
 	payload, err := json.Marshal(msg)
 	if err != nil {
@@ -180,6 +241,9 @@ func (c *apiClient) sendMessage(ctx context.Context, msg *sendMessageReq) error 
 		return fmt.Errorf("weixin: sendMessage: response json: %w: %s", err, truncateForLog(raw, 256))
 	}
 	if resp.Ret != 0 {
+		if resp.Ret == -2 {
+			c.beginSendBackoff()
+		}
 		slog.Warn("weixin: sendMessage declined by API",
 			"ret", resp.Ret, "errcode", resp.Errcode, "errmsg", resp.Errmsg,
 			"content_len", len(payload))

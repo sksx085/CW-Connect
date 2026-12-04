@@ -37,6 +37,55 @@ func TestRestoreSharedLiveReplyContextChecksTheBoundOwner(t *testing.T) {
 	}
 }
 
+func TestSendCooldownBlocksAllOutboundAttemptsAcrossRestart(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := `{"ret":0}`
+		if calls.Add(1) == 1 {
+			body = `{"ret":-2,"errmsg":"prepare failed"}`
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	state := t.TempDir()
+	start := func() *Platform {
+		t.Helper()
+		platform, err := New(map[string]any{"token": "fixture", "base_url": srv.URL, "state_dir": state})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return platform.(*Platform)
+	}
+	p := start()
+	rc := &replyContext{peerUserID: "owner", contextToken: "fixture-context", inbound: true}
+	ctx := t.Context()
+	if err := p.Send(ctx, rc, "first"); !isSendThrottled(err) {
+		t.Fatalf("expected the first request to be throttled, got %v", err)
+	}
+	until := p.OutboundBackoffUntil()
+	for _, instance := range []*Platform{p, start()} {
+		if got := instance.OutboundBackoffUntil(); !got.Equal(until) || !time.Now().Before(got) {
+			t.Fatalf("cooldown ended at %v, want %v", got, until)
+		}
+		if err := instance.Reply(ctx, rc, "reply"); !isSendThrottled(err) {
+			t.Fatalf("a reply was not deferred: %v", err)
+		}
+		if err := instance.sendSingleItem(ctx, rc, messageItem{Type: messageItemFile}); !isSendThrottled(err) {
+			t.Fatalf("a proactive send was not deferred: %v", err)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("provider received %d sends while rate-limited, want 1", got)
+	}
+	expired := time.Now().Add(-time.Minute).Format(time.RFC3339Nano)
+	if err := os.WriteFile(filepath.Join(state, "send_cooldown_until"), []byte(expired), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := start().Send(ctx, rc, "resumed"); err != nil || calls.Load() != 2 {
+		t.Fatalf("expected the next send to resume after cooldown, calls=%d, err=%v", calls.Load(), err)
+	}
+}
+
 func TestBodyFromItemList_Text(t *testing.T) {
 	got := bodyFromItemList([]messageItem{
 		{Type: messageItemText, TextItem: &textItem{Text: "  hello  "}},
