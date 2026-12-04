@@ -21,6 +21,7 @@ const (
 
 type sharedChatMenu struct {
 	mu                 sync.Mutex
+	deliveryMu         sync.Mutex
 	mode               string
 	expires            time.Time
 	offset             int

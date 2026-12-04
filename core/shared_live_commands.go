@@ -145,6 +145,10 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveInsertUsage))
 		return true
 	}
+	// Keep the inbound acknowledgement ahead of notifications from a turn
+	// that can finish immediately after the native server accepts it.
+	menu.deliveryMu.Lock()
+	defer menu.deliveryMu.Unlock()
 	settings := session.sharedChatSettings()
 	threadID := session.GetAgentSessionID()
 	if threadID == ContinueSession {
@@ -300,17 +304,19 @@ func (e *Engine) ensureSharedLiveWatch(p Platform, msg *Message, session *Sessio
 		existing, loaded := e.sharedLiveWatches.LoadOrStore(key, candidate)
 		if !loaded {
 			var seen map[string]bool
+			var pending []sharedLiveCompletion
 			if saved := e.loadSharedLiveCheckpoint(candidate); saved != nil {
 				seen = make(map[string]bool, len(saved.Seen))
 				for _, id := range saved.Seen {
 					seen[id] = true
 				}
+				pending = saved.Pending
 			} else if initial != nil {
 				seen = sharedLiveSeenTurns(*initial)
 				// Save the baseline before the caller can add a new turn.
-				e.saveSharedLiveCheckpoint(candidate, *initial, seen)
+				e.saveSharedLiveCheckpoint(candidate, seen, nil)
 			}
-			go e.watchSharedLive(candidate, initial, seen)
+			go e.watchSharedLive(candidate, initial, seen, pending)
 			return
 		}
 		watch := existing.(*sharedLiveWatch)
@@ -337,8 +343,9 @@ func sharedLiveSeenTurns(snapshot SharedLiveSnapshot) map[string]bool {
 	return seen
 }
 
-func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot, seen map[string]bool) {
+func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot, seen map[string]bool, pending []sharedLiveCompletion) {
 	defer e.sharedLiveWatches.CompareAndDelete(w.key, w)
+	menu := e.sharedMenu(w.key.peer)
 	var lastState MsgKey
 	var lastTurnID string
 	if initial != nil {
@@ -360,11 +367,25 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 			if e.ctx.Err() != nil {
 				return false
 			}
+			retryDelay = 4 * time.Second
 			state := sharedLiveState(snapshot)
 			if !hadSnapshot {
 				seen = sharedLiveSeenTurns(snapshot)
-				e.saveSharedLiveCheckpoint(w, snapshot, seen)
+				e.saveSharedLiveCheckpoint(w, seen, pending)
 				lastState, hadSnapshot = state, true
+			}
+			before := len(pending)
+			pending = enqueueSharedLiveCompletions(pending, snapshot, seen)
+			if len(pending) != before {
+				e.saveSharedLiveCheckpoint(w, seen, pending)
+			}
+			if outboundPaused() {
+				return true
+			}
+			menu.deliveryMu.Lock()
+			defer menu.deliveryMu.Unlock()
+			if e.ctx.Err() != nil {
+				return false
 			}
 			if outboundPaused() {
 				return true
@@ -376,42 +397,53 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 			if title == "" || title == "session" {
 				title = e.i18n.T(MsgSharedUntitled)
 			}
-			// The daemon may have started the next queued turn before this
-			// read; report the prior turn's own status, in chronological order.
-			delivered := true
-			for i := len(snapshot.RecentTurns) - 1; i >= 0; i-- {
-				turn := snapshot.RecentTurns[i]
-				if outcome := endedSharedLiveTurn(turn.Status); outcome != "" && turn.ID != "" && !seen[turn.ID] {
+			var current SharedLiveTurn
+			if len(snapshot.RecentTurns) > 0 {
+				current = snapshot.RecentTurns[0]
+			}
+			if len(pending) > 0 {
+				for len(pending) > 0 {
+					next := pending[0]
+					turn := SharedLiveTurn{ID: next.ID, Status: next.Status}
+					for _, recent := range snapshot.RecentTurns {
+						if recent.ID == turn.ID {
+							turn.Progress = recent.Progress
+							break
+						}
+					}
 					var reported SharedLiveProgress
 					if turn.ID == feedback.turnID {
 						reported = feedback.reported
 					}
-					sent := e.reportSharedLiveCompletion(w, replyCtx, title, turn, outcome, reported)
-					delivered = delivered && sent
-					seen[turn.ID] = sent
-					if sent {
-						e.saveSharedLiveCheckpoint(w, snapshot, seen)
-					} else if outboundPaused() {
+					if !e.reportSharedLiveCompletion(w, replyCtx, title, turn, endedSharedLiveTurn(turn.Status), reported) {
 						return true
 					}
+					seen[turn.ID] = true
+					pending = pending[1:]
+					e.saveSharedLiveCheckpoint(w, seen, pending)
 				}
+				// Let the final answer close this batch. A later poll can
+				// report activity for the next turn on its own interval.
+				if state != MsgSharedLiveWaitingApproval && state != MsgSharedLiveWaitingInput {
+					lastState = state
+				}
+				lastTurnID, firstSnapshot = current.ID, false
+				feedback.lastAt = time.Now()
+				return true
 			}
 			selected := e.sessions.ActiveSessionID(w.key.peer) == w.sessionID
-			if state != lastState && (state == MsgSharedLiveWaitingApproval || state == MsgSharedLiveWaitingInput ||
-				(selected && state == MsgSharedLiveRunning)) {
+			finished := seen[current.ID] || endedSharedLiveTurn(current.Status) != ""
+			running := state == MsgSharedLiveRunning && current.Status == "inProgress"
+			if !finished && state != lastState &&
+				(state == MsgSharedLiveWaitingApproval || state == MsgSharedLiveWaitingInput || (selected && running)) {
 				status := e.i18n.Tf(MsgSharedLiveStatus, e.i18n.T(state), snapshot.Pending)
 				e.send(w.platform, replyCtx, e.i18n.Tf(MsgSharedLiveNotice, title, status))
 			}
 			lastState = state
 			now := time.Now()
-			var current SharedLiveTurn
-			if len(snapshot.RecentTurns) > 0 {
-				current = snapshot.RecentTurns[0]
-			}
-			running := state == MsgSharedLiveRunning && current.Status == "inProgress"
 			recordedElsewhere := snapshot.Status == "notLoaded" && current.Status == "unverified" &&
 				state != MsgSharedLiveWaitingApproval && state != MsgSharedLiveWaitingInput
-			if selected && current.ID != "" && (running || recordedElsewhere) {
+			if selected && !finished && current.ID != "" && (running || recordedElsewhere) {
 				interval, hint := e.sharedProgressSettings(w.key.peer)
 				if progress, ready := feedback.progressForUpdate(now, current, interval, recordedElsewhere, firstSnapshot || current.ID == lastTurnID); ready {
 					hint = hint && !e.commandDisabledFor(w.userID, "progress")
@@ -427,8 +459,7 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 			}
 			lastTurnID = current.ID
 			firstSnapshot = false
-			retryDelay = 4 * time.Second
-			if !selected && delivered && snapshot.Pending == 0 && snapshot.Status != "active" &&
+			if !selected && snapshot.Pending == 0 && snapshot.Status != "active" &&
 				current.Status != "unverified" && current.Status != "inProgress" && time.Since(touched) > time.Minute {
 				w.mu.Lock()
 				defer w.mu.Unlock()

@@ -260,12 +260,14 @@ func TestSharedHistoryChunkPreservesUTF8(t *testing.T) {
 
 type sharedLiveJourneyAgent struct {
 	*sharedJourneyAgent
-	mu          sync.Mutex
-	snapshots   map[string]SharedLiveSnapshot
-	updates     map[string]chan SharedLiveSnapshot
-	submissions []SharedLiveInput
-	otherWriter bool
-	permissions map[string]SharedChatPermission
+	mu            sync.Mutex
+	snapshots     map[string]SharedLiveSnapshot
+	updates       map[string]chan SharedLiveSnapshot
+	applied       chan struct{}
+	replyFailures map[string]error
+	submissions   []SharedLiveInput
+	otherWriter   bool
+	permissions   map[string]SharedChatPermission
 }
 
 func (*sharedLiveJourneyAgent) SharedLiveEnabled() bool { return true }
@@ -288,6 +290,13 @@ func (a *sharedLiveJourneyAgent) WatchSharedLive(ctx context.Context, thread str
 		case snapshot := <-a.updates[thread]:
 			if !update(snapshot) {
 				return nil
+			}
+			if a.applied != nil {
+				select {
+				case a.applied <- struct{}{}:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			}
 		}
 	}
@@ -320,7 +329,12 @@ func (a *sharedLiveJourneyAgent) SetSharedLivePermission(_ context.Context, thre
 	return nil
 }
 
-func (*sharedLiveJourneyAgent) SharedLiveReply(_ context.Context, _, turn string) (SharedLiveReply, error) {
+func (a *sharedLiveJourneyAgent) SharedLiveReply(_ context.Context, _, turn string) (SharedLiveReply, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.replyFailures[turn]; err != nil {
+		return SharedLiveReply{}, err
+	}
 	return SharedLiveReply{
 		Text: "Final reply for " + turn, Model: "fixture-model", ReasoningEffort: "high", WorkDir: "/fixture/workspace",
 		Usage: &ContextUsage{InputTokens: 52000, CachedInputTokens: 51500, OutputTokens: 493, UsedTokens: 52493, ContextWindow: 480000},
@@ -332,6 +346,58 @@ func TestCUJ_B13_SharedLiveQueueAndInsertFollowTheOriginalTurn(t *testing.T) {
 	t.Run("DifferentAppServer", testSharedLiveOtherWriter)
 	t.Run("SplitImageAndCaption", testSharedLiveImageCaption)
 	t.Run("RestartWhileRunning", testSharedLiveResumeDelivery)
+	t.Run("CompletionBeforeNextProgress", testSharedLiveCompletionBeforeNextProgress)
+}
+
+func testSharedLiveCompletionBeforeNextProgress(t *testing.T) {
+	const key, thread = "test:owner", "desktop"
+	dir := t.TempDir()
+	agent := &sharedLiveJourneyAgent{
+		sharedJourneyAgent: &sharedJourneyAgent{dir: dir, chats: []SharedChat{
+			{ID: thread, Title: "Desktop task", WorkDir: dir},
+		}},
+		snapshots:     map[string]SharedLiveSnapshot{thread: {Status: "idle"}},
+		updates:       map[string]chan SharedLiveSnapshot{thread: make(chan SharedLiveSnapshot, 1)},
+		applied:       make(chan struct{}),
+		replyFailures: map[string]error{"desktop-turn": errors.New("temporarily unavailable")},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	e := NewEngine("test", agent, []Platform{p}, filepath.Join(dir, "sessions.json"), LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	for _, content := range []string{"/switch_chat recent", "1", "Please continue the desktop chat"} {
+		e.ReceiveMessage(p, &Message{SessionKey: key, Platform: p.Name(), UserID: "owner", Content: content, ReplyCtx: "ctx"})
+	}
+	initial := p.getSent()
+	if len(initial) == 0 || !strings.Contains(initial[len(initial)-1], "Queued · position 1") {
+		t.Fatalf("expected a queue acknowledgement before the answers, got %v", initial)
+	}
+	snapshot := SharedLiveSnapshot{Status: "active", RecentTurns: []SharedLiveTurn{
+		{ID: "next-turn", Status: "inProgress", Progress: SharedLiveProgress{Commands: 2}},
+		{ID: "queued-turn", Status: "completed"},
+		{ID: "desktop-turn", Status: "completed"},
+	}}
+	poll := func() {
+		t.Helper()
+		agent.updates[thread] <- snapshot
+		select {
+		case <-agent.applied:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for the shared watch to process a snapshot")
+		}
+	}
+	poll()
+	if got := p.getSent(); !slices.Equal(got, initial) {
+		t.Fatalf("a later notification overtook the first reply: %v", got[len(initial):])
+	}
+	agent.mu.Lock()
+	delete(agent.replyFailures, "desktop-turn")
+	agent.mu.Unlock()
+	poll()
+	got := p.getSent()[len(initial):]
+	if len(got) != 2 || !strings.Contains(got[0], "Final reply for desktop-turn") ||
+		!strings.Contains(got[1], "Final reply for queued-turn") {
+		t.Fatalf("expected only the two replies, oldest first, got %v", got)
+	}
 }
 
 func testSharedLiveResumeDelivery(t *testing.T) {
@@ -393,11 +459,28 @@ func testSharedLiveResumeDelivery(t *testing.T) {
 	if strings.Contains(strings.Join(p.getSent(), "\n"), "Final reply for") {
 		t.Fatalf("a completion was sent during the cooldown: %v", p.getSent())
 	}
+	saved, err := readSharedLiveCheckpoint(checkpoint)
+	if err != nil || len(saved.Pending) != 2 || saved.Pending[0].ID != "running-at-restart" ||
+		saved.Pending[1].ID != "finished-while-offline" {
+		t.Fatalf("expected both replies to be saved during the cooldown, got %+v, %v", saved, err)
+	}
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	// The first completed turn leaves the recent window before sending resumes.
+	rotated := SharedLiveSnapshot{Status: "notLoaded", RecentTurns: finished.RecentTurns[:1]}
+	agent.mu.Lock()
+	agent.snapshots[thread] = rotated
+	agent.mu.Unlock()
+	p.pauseObserved.Store(false)
+	e = start()
+	env.waitFor("pending replies restored on another restart", 2*time.Second, p.pauseObserved.Load)
 	p.backoffUntil.Store(0)
-	agent.updates[thread] <- finished
+	agent.updates[thread] <- rotated
 	env.waitFor("both completions delivered and recorded after the cooldown", 2*time.Second, func() bool {
 		saved, err := readSharedLiveCheckpoint(checkpoint)
-		return err == nil && slices.Equal(saved.Seen, []string{"finished-while-offline", "running-at-restart", "already-finished"})
+		return err == nil && len(saved.Pending) == 0 &&
+			slices.Equal(saved.Seen, []string{"already-finished", "finished-while-offline", "running-at-restart"})
 	})
 	if err := e.Stop(); err != nil {
 		t.Fatal(err)
@@ -417,7 +500,8 @@ func testSharedLiveResumeDelivery(t *testing.T) {
 	sent := strings.Join(p.getSent(), "\n")
 	if strings.Contains(sent, "Final reply for already-finished") ||
 		strings.Count(sent, "Final reply for finished-while-offline") != 1 ||
-		strings.Count(sent, "Final reply for running-at-restart") != 1 {
+		strings.Count(sent, "Final reply for running-at-restart") != 1 ||
+		strings.Index(sent, "Final reply for running-at-restart") > strings.Index(sent, "Final reply for finished-while-offline") {
 		t.Fatalf("unexpected history replay or missing delivery: %s", sent)
 	}
 }

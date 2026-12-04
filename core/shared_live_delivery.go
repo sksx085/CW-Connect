@@ -8,17 +8,39 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 type sharedLiveCheckpoint struct {
-	Platform  string   `json:"platform"`
-	UserID    string   `json:"user_id"`
-	SessionID string   `json:"session_id"`
-	Peer      string   `json:"peer"`
-	Host      string   `json:"host,omitempty"`
-	Thread    string   `json:"thread"`
-	Seen      []string `json:"seen_turn_ids"`
+	Platform  string                 `json:"platform"`
+	UserID    string                 `json:"user_id"`
+	SessionID string                 `json:"session_id"`
+	Peer      string                 `json:"peer"`
+	Host      string                 `json:"host,omitempty"`
+	Thread    string                 `json:"thread"`
+	Seen      []string               `json:"seen_turn_ids"`
+	Pending   []sharedLiveCompletion `json:"pending,omitempty"`
+}
+
+type sharedLiveCompletion struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+func enqueueSharedLiveCompletions(pending []sharedLiveCompletion, snapshot SharedLiveSnapshot, seen map[string]bool) []sharedLiveCompletion {
+	queued := make(map[string]bool, len(pending))
+	for _, completion := range pending {
+		queued[completion.ID] = true
+	}
+	for i := len(snapshot.RecentTurns) - 1; i >= 0; i-- {
+		turn := snapshot.RecentTurns[i]
+		if turn.ID != "" && endedSharedLiveTurn(turn.Status) != "" && !seen[turn.ID] && !queued[turn.ID] {
+			pending = append(pending, sharedLiveCompletion{ID: turn.ID, Status: turn.Status})
+			queued[turn.ID] = true
+		}
+	}
+	return pending
 }
 
 func (e *Engine) sharedLiveCheckpointDir() string {
@@ -48,6 +70,11 @@ func readSharedLiveCheckpoint(path string) (*sharedLiveCheckpoint, error) {
 	if saved.Seen == nil {
 		return nil, errors.New("saved Codex watch is missing its delivery baseline")
 	}
+	for _, pending := range saved.Pending {
+		if pending.ID == "" || endedSharedLiveTurn(pending.Status) == "" {
+			return nil, errors.New("saved Codex watch includes an invalid pending reply")
+		}
+	}
 	return &saved, nil
 }
 
@@ -70,7 +97,7 @@ func (e *Engine) loadSharedLiveCheckpoint(w *sharedLiveWatch) *sharedLiveCheckpo
 	return saved
 }
 
-func (e *Engine) saveSharedLiveCheckpoint(w *sharedLiveWatch, snapshot SharedLiveSnapshot, seen map[string]bool) {
+func (e *Engine) saveSharedLiveCheckpoint(w *sharedLiveWatch, seen map[string]bool, pending []sharedLiveCompletion) {
 	path := e.sharedLiveCheckpointPath(w.key)
 	if path == "" {
 		return
@@ -78,13 +105,14 @@ func (e *Engine) saveSharedLiveCheckpoint(w *sharedLiveWatch, snapshot SharedLiv
 	saved := sharedLiveCheckpoint{
 		Platform: w.platform.Name(), UserID: w.userID, SessionID: w.sessionID,
 		Peer: w.key.peer, Host: w.key.host, Thread: w.key.thread,
-		Seen: make([]string, 0, len(snapshot.RecentTurns)),
+		Seen: make([]string, 0, len(seen)), Pending: pending,
 	}
-	for _, turn := range snapshot.RecentTurns {
-		if seen[turn.ID] {
-			saved.Seen = append(saved.Seen, turn.ID)
-		}
+	// A pending turn can be delivered after it leaves the recent window.
+	// Keep its confirmation even if a later snapshot omits it.
+	for id := range seen {
+		saved.Seen = append(saved.Seen, id)
 	}
+	slices.Sort(saved.Seen)
 	err := os.MkdirAll(filepath.Dir(path), 0o700)
 	if err == nil {
 		var data []byte
