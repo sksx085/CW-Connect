@@ -21,6 +21,7 @@ type liveDaemonRPC struct {
 	ws      *websocket.Conn
 	id      int
 	capture *liveProgressCapture
+	remote  *sharedSSHHost
 }
 
 type liveDaemonError struct {
@@ -98,9 +99,13 @@ func (a *Agent) withSharedDaemon(ctx context.Context, use func(*liveDaemonRPC) e
 	if a.codexHome != "" {
 		env = append(env, "CODEX_HOME="+a.codexHome)
 	}
+	args = append(args, "app-server", "proxy")
+	if a.sharedChatSocket != "" {
+		args = append(args, "--sock", a.sharedChatSocket)
+	}
 	cli := a.cmd
 	a.mu.RUnlock()
-	cmd, err := appServerProcess(ctx, a.sharedSSH, cli, "", append(args, "app-server", "proxy"), env)
+	cmd, err := appServerProcess(ctx, a.sharedSSH, cli, "", args, env)
 	if err != nil {
 		return err
 	}
@@ -131,7 +136,7 @@ func (a *Agent) withSharedDaemon(ctx context.Context, use func(*liveDaemonRPC) e
 	}
 	defer ws.Close()
 	ws.SetReadLimit(24 << 20)
-	rpc := &liveDaemonRPC{ws: ws}
+	rpc := &liveDaemonRPC{ws: ws, remote: a.sharedSSH}
 	if err := rpc.call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]string{"name": "cc-connect-weixin-live", "version": "1"},
 		"capabilities": map[string]any{
@@ -185,6 +190,10 @@ type liveTurn struct {
 	StartedAt   *int64     `json:"startedAt"`
 	CompletedAt *int64     `json:"completedAt"`
 	Items       []liveItem `json:"items"`
+}
+
+func (turn liveTurn) hasUnfinishedHistory() bool {
+	return turn.Status == "interrupted" && turn.StartedAt != nil && turn.CompletedAt == nil
 }
 
 type liveProgressCapture struct {
@@ -323,8 +332,7 @@ func (rpc *liveDaemonRPC) snapshot(ctx context.Context, threadID string) (core.S
 		}
 		// An unloaded server reconstructs the latest turn from disk and reports
 		// an unfinished turn as interrupted, even while its owner is running it.
-		if i == 0 && thread.Status.Type == "notLoaded" && turn.Status == "interrupted" &&
-			turn.StartedAt != nil && turn.CompletedAt == nil {
+		if i == 0 && thread.Status.Type == "notLoaded" && turn.hasUnfinishedHistory() {
 			turn.Status = "unverified"
 		}
 		status.RecentTurns = append(status.RecentTurns, core.SharedLiveTurn{
@@ -381,9 +389,6 @@ func (a *Agent) SubmitSharedLive(ctx context.Context, threadID string, settings 
 	if threadID == "" && input.Insert {
 		return result, core.ErrSharedLiveNoActiveTurn
 	}
-	if a.sharedSSH != nil && len(input.Images)+len(input.Files) > 0 {
-		return result, fmt.Errorf("remote shared Codex chats accept text")
-	}
 	err = a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
 		if input.Insert {
 			return rpc.insert(ctx, result.ThreadID, input)
@@ -402,7 +407,7 @@ func (a *Agent) queueSharedLive(ctx context.Context, rpc *liveDaemonRPC, threadI
 	}
 	result.OtherWriter = errors.Is(err, core.ErrSharedLiveOtherWriter)
 	result.ThreadID = thread.ID
-	params, err := liveInputParams(thread, input)
+	params, err := rpc.inputParams(ctx, thread, input)
 	if err != nil {
 		return result, err
 	}
@@ -488,15 +493,14 @@ func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, th
 	return loaded, nil
 }
 
-func liveInputParams(thread liveThread, message core.SharedLiveInput) (map[string]any, error) {
-	if len(message.Images)+len(message.Files) > 0 {
+func (rpc *liveDaemonRPC) inputParams(ctx context.Context, thread liveThread, message core.SharedLiveInput) (map[string]any, error) {
+	if rpc.remote == nil && len(message.Images)+len(message.Files) > 0 {
 		info, err := os.Stat(thread.Cwd)
 		if !filepath.IsAbs(thread.Cwd) || err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("Codex attachment workspace is unavailable")
+			return nil, core.ErrSharedAttachmentUpload
 		}
 	}
-	text := core.AppendFileRefs(message.Text, core.SaveFilesToDisk(thread.Cwd, message.ID, message.Files))
-	text, imagePaths, err := stageAppServerImages(thread.Cwd, text, message.Images)
+	text, imagePaths, err := prepareAppServerAttachments(ctx, rpc.remote, thread.Cwd, message.Text, message.ID, message.Images, message.Files)
 	if err != nil {
 		return nil, err
 	}
@@ -512,20 +516,25 @@ func (rpc *liveDaemonRPC) insert(ctx context.Context, threadID string, input cor
 	if err != nil {
 		return err
 	}
-	if thread.Status.Type == "notLoaded" {
-		return core.ErrSharedLiveTurnUnavailable
-	}
-	if thread.Status.Type != "active" {
+	if thread.Status.Type != "active" && thread.Status.Type != "notLoaded" {
 		return core.ErrSharedLiveNoActiveTurn
 	}
 	turns, err := rpc.turns(ctx, threadID, "notLoaded", 1)
 	if err != nil {
 		return err
 	}
+	if thread.Status.Type == "notLoaded" {
+		// The saved activity can indicate a turn held by another server.
+		// Loading the thread here could start queued work.
+		if len(turns) > 0 && (turns[0].Status == "inProgress" || turns[0].hasUnfinishedHistory()) {
+			return core.ErrSharedLiveTurnUnavailable
+		}
+		return core.ErrSharedLiveNoActiveTurn
+	}
 	if len(turns) == 0 || turns[0].ID == "" || turns[0].Status != "inProgress" {
 		return core.ErrSharedLiveNoActiveTurn
 	}
-	params, err := liveInputParams(thread, input)
+	params, err := rpc.inputParams(ctx, thread, input)
 	if err != nil {
 		return err
 	}

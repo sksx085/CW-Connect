@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -22,6 +23,17 @@ type sharedSSHHost struct {
 	target string
 	config string
 	codex  string
+}
+
+func parseSharedChatSocket(raw any) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	socket, ok := raw.(string)
+	if !ok || (socket != "" && (!path.IsAbs(socket) || strings.ContainsAny(socket, "\x00\r\n"))) {
+		return "", fmt.Errorf("codex: shared_chat_socket must be an absolute Unix socket path")
+	}
+	return socket, nil
 }
 
 func (a *Agent) configureSharedHosts(raw any, localName string) error {
@@ -68,11 +80,16 @@ func (a *Agent) configureSharedHosts(raw any, localName string) error {
 		if strings.HasPrefix(command, "-") || strings.ContainsAny(command, "\r\n\x00") {
 			return fmt.Errorf("codex: shared_chat_hosts.%s has an invalid codex_cmd", id)
 		}
+		socket, err := parseSharedChatSocket(entry["shared_chat_socket"])
+		if err != nil {
+			return fmt.Errorf("shared_chat_hosts.%s: %w", id, err)
+		}
 		a.sharedHosts = append(a.sharedHosts, core.SharedChatHost{ID: id, Label: label})
 		a.sharedRemotes[id] = &Agent{
 			mode: "suggest", backend: "app_server", appServerURL: "stdio://", sharedChats: true,
 			sharedLive: a.sharedLive, activeIdx: -1, requestUserInputTimeout: a.requestUserInputTimeout,
-			sharedSSH: &sharedSSHHost{target: target, config: config, codex: command},
+			sharedChatSocket: socket,
+			sharedSSH:        &sharedSSHHost{target: target, config: config, codex: command},
 		}
 	}
 	return nil

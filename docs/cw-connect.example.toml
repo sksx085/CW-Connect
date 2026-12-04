@@ -13,6 +13,8 @@ mode = "suggest"
 shared_chat_workflow = true
 shared_chat_live = true
 shared_chat_local_name = "本机 Mac"
+# 可选，连接持有会话的 App Server。默认使用 Codex CLI 的后台 socket
+# shared_chat_socket = "/absolute/path/to/app-server.sock"
 
 # 可选，添加一台已经登录 Codex 且配置好 SSH 的主机
 # [projects.agent.options.shared_chat_hosts.mac-mini]
@@ -20,6 +22,7 @@ shared_chat_local_name = "本机 Mac"
 # ssh = "my-mac-mini"
 # codex_cmd = "/opt/homebrew/bin/codex"
 # ssh_config = "/absolute/path/to/ssh_config"
+# shared_chat_socket = "/absolute/remote/path/to/app-server.sock"
 
 [[projects.platforms]]
 type = "weixin"

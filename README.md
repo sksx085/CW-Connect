@@ -14,6 +14,7 @@
 | 按聊天设置模型和推理档位 | 发 `/switch_model` 或 `/switch_reasoning`，从对应主机的模型和支持档位中选择。更改在后续轮次生效。 |
 | 看实时状态 | 切入聊天时显示处理中、等待确认、完成等状态和排队条数。`/status` 可随时查看。 |
 | 普通消息排队 | 当前轮进行中时，普通消息进入 Codex 的原生队列，按顺序处理。 |
+| 上传图片和文件 | 在微信直接发送图片或文件。图片作为图像输入交给 Codex，文件保存到当前聊天所在主机的工作区。 |
 | 给当前轮补充内容 | 发 `插入：补充内容`，把文字交给正在进行的轮次。 |
 | 收进展和完成提示 | 有新的过程信息时，约每 30 秒合并公开进展与已记录的动作。每轮结束显示结果和完成、失败或中止的状态。 |
 | 多台主机和可选 HTTPS 网关 | 在同一个微信私聊中切换本机和已配置的远程 Codex 主机。网关单独构建和启用，也可使用直接 SSH。 |
@@ -46,7 +47,7 @@ cp docs/cw-connect.example.toml ./cw-connect.toml
 
 ## 多台主机和可选网关
 
-给每台远程主机配置可无交互登录的 SSH 别名，查验 SSH 主机公钥，并确认该主机的 Codex 已登录。远程续聊支持文字。
+给每台远程主机配置可无交互登录的 SSH 别名，查验 SSH 主机公钥，并确认该主机的 Codex 已登录。
 
 ~~~toml
 [projects.agent.options.shared_chat_hosts.mac-mini]
@@ -54,6 +55,8 @@ label = "Mac mini"
 ssh = "my-mac-mini"
 codex_cmd = "/opt/homebrew/bin/codex"
 ~~~
+
+图片和文件通过相同的 SSH 连接传到选中的远程工作区。微信与另一客户端都连到同一个 Codex App Server 时，可以插入正在运行的轮次。默认连接 Codex CLI 管理的后台服务。若会话由使用自定义 Unix socket 的 App Server 运行，可以在本机选项或对应主机表中设置 `shared_chat_socket`，填写该主机上的绝对路径。
 
 可选的 `cw-connect-gateway` 通过 TLS 和 Bearer 令牌转发到配置内的 SSH 目标。使用网关时，在主机的 `ssh_config` 中配置 `ProxyCommand`。网关和机器人可同机运行并通过回环地址连接，手机仍在微信私聊中使用。 [部署网关](docs/cw-connect-gateway.md)
 

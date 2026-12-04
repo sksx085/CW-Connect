@@ -220,3 +220,20 @@ func TestLiveInsertTargetsOnlyTheCurrentNativeTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveInsertReportsColdThreadWithoutStartingIt(t *testing.T) {
+	rpc := liveTestRPC(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case "thread/read":
+			return json.RawMessage(`{"thread":{"id":"shared","status":{"type":"notLoaded"}}}`)
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[{"id":"finished","status":"completed","startedAt":1,"completedAt":8}]}`)
+		default:
+			t.Errorf("Insert tried to modify a saved thread with no active turn: %s", method)
+			return nil
+		}
+	})
+	if err := rpc.insert(context.Background(), "shared", core.SharedLiveInput{ID: "wechat-1", Text: "supplement", Insert: true}); !errors.Is(err, core.ErrSharedLiveNoActiveTurn) {
+		t.Fatalf("cold thread refused insert with %v", err)
+	}
+}

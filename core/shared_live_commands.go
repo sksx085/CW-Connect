@@ -62,12 +62,13 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 		return false
 	}
 	text, insert := sharedInsertPrefix(content)
-	if insert && text == "" {
+	hasAttachments := len(msg.Images)+len(msg.Files) > 0
+	if insert && text == "" && !hasAttachments {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveInsertUsage))
 		return true
 	}
-	// Serialize submissions with a change of the selected chat. This lock is
-	// held for the short daemon request, never for a running Codex turn.
+	// Keep the selected chat stable while staging attachments and submitting
+	// the message. The turn runs independently of this lock.
 	menu := e.sharedMenu(msg.SessionKey)
 	menu.mu.Lock()
 	defer menu.mu.Unlock()
@@ -76,15 +77,15 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 		return false
 	}
 	settings := session.sharedChatSettings()
-	if settings.Host != "" && len(msg.Images)+len(msg.Files) > 0 {
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedRemoteText))
-		return true
-	}
 	threadID := session.GetAgentSessionID()
 	if threadID == ContinueSession {
 		threadID = ""
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 22*time.Second)
+	timeout := 22 * time.Second
+	if hasAttachments {
+		timeout = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, timeout)
 	defer cancel()
 	if threadID != "" {
 		key := sharedLiveWatchKey{peer: msg.SessionKey, host: settings.Host, thread: threadID}
@@ -117,6 +118,9 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveNoTurn))
 		case errors.Is(err, ErrSharedLiveTurnUnavailable):
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveTurnUnavailable))
+		case errors.Is(err, ErrSharedAttachmentUpload):
+			slog.Warn("shared Codex attachment upload failed", "error", err)
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedAttachmentUploadFailed))
 		default:
 			slog.Warn("shared Codex message acknowledgement failed", "error", err)
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveUnconfirmed))

@@ -310,8 +310,14 @@ func testSharedLivePrimary(t *testing.T) {
 	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
 	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
 	t.Cleanup(func() { _ = e.Stop() })
+	sendMedia := func(content string, images []ImageAttachment, files []FileAttachment) {
+		e.ReceiveMessage(p, &Message{
+			SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", Content: content, ReplyCtx: "ctx",
+			Images: images, Files: files,
+		})
+	}
 	send := func(content string) {
-		e.ReceiveMessage(p, &Message{SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", Content: content, ReplyCtx: "ctx"})
+		sendMedia(content, nil, nil)
 	}
 	await := func(want string) {
 		t.Helper()
@@ -328,15 +334,25 @@ func testSharedLivePrimary(t *testing.T) {
 	await("Desktop topic")
 	send("1")
 	await("Processing · 0 queued")
-	send("a normal message")
+	images := []ImageAttachment{{MimeType: "image/png", Data: []byte("image")}}
+	files := []FileAttachment{{FileName: "notes.txt", Data: []byte("notes")}}
+	sendMedia("", images, files)
 	await("Queued · position 1")
 	send("插入：a supplement")
 	await("Added to the current turn")
 	agent.mu.Lock()
 	received := append([]SharedLiveInput(nil), agent.submissions...)
 	agent.mu.Unlock()
-	if len(received) != 2 || received[0].Insert || !received[1].Insert || received[1].Text != "a supplement" {
+	if len(received) != 2 || received[0].Insert || len(received[0].Images) != 1 || len(received[0].Files) != 1 ||
+		!received[1].Insert || received[1].Text != "a supplement" {
 		t.Fatalf("Unexpected live submissions: %+v", received)
+	}
+	sendMedia("插入：", nil, files)
+	agent.mu.Lock()
+	received = append([]SharedLiveInput(nil), agent.submissions...)
+	agent.mu.Unlock()
+	if len(received) != 3 || !received[2].Insert || received[2].Text != "" || len(received[2].Files) != 1 {
+		t.Fatalf("Attachment-only insert was not handed to the live turn: %+v", received)
 	}
 	send("/switch_chat recent")
 	send("2")

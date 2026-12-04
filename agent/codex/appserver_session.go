@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -548,16 +546,7 @@ func (s *appServerSession) Send(prompt string, messageID string, images []core.I
 	if !s.alive.Load() {
 		return fmt.Errorf("session is closed")
 	}
-	if s.sharedSSH != nil && len(files)+len(images) > 0 {
-		return fmt.Errorf("remote shared chats accept text messages")
-	}
-
-	if len(files) > 0 {
-		filePaths := core.SaveFilesToDisk(s.workDir, messageID, files)
-		prompt = core.AppendFileRefs(prompt, filePaths)
-	}
-
-	prompt, imagePaths, err := stageAppServerImages(s.workDir, prompt, images)
+	prompt, imagePaths, err := prepareAppServerAttachments(s.ctx, s.sharedSSH, s.workDir, prompt, messageID, images, files)
 	if err != nil {
 		return err
 	}
@@ -662,34 +651,6 @@ func (s *appServerSession) steerTurn(threadID, expectedTurnID string, input []ma
 		return fmt.Errorf("codex app-server turn/steer returned turn id %q, want %q", resp.TurnID, expectedTurnID)
 	}
 	return nil
-}
-
-func stageAppServerImages(workDir, prompt string, images []core.ImageAttachment) (string, []string, error) {
-	if len(images) == 0 {
-		return prompt, nil, nil
-	}
-
-	imgDir := filepath.Join(workDir, ".cc-connect", "images")
-	if err := os.MkdirAll(imgDir, 0o755); err != nil {
-		return "", nil, fmt.Errorf("codex app-server: create image dir: %w", err)
-	}
-
-	imagePaths := make([]string, 0, len(images))
-	for i, img := range images {
-		ext := codexImageExt(img.MimeType)
-		fname := fmt.Sprintf("img_%d_%d%s", time.Now().UnixMilli(), i, ext)
-		fpath := filepath.Join(imgDir, fname)
-		if err := os.WriteFile(fpath, img.Data, 0o644); err != nil {
-			return "", nil, fmt.Errorf("codex app-server: save image: %w", err)
-		}
-		imagePaths = append(imagePaths, fpath)
-	}
-
-	if strings.TrimSpace(prompt) == "" {
-		prompt = "Please analyze the attached image(s)."
-	}
-
-	return prompt, imagePaths, nil
 }
 
 func (s *appServerSession) RespondPermission(requestID string, result core.PermissionResult) error {

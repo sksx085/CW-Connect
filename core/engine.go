@@ -4141,10 +4141,6 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedHostUnavailable))
 			return
 		}
-		if len(msg.Images)+len(msg.Files) > 0 {
-			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedRemoteText))
-			return
-		}
 	}
 	if !sharing {
 		shared = nil

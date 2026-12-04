@@ -32,9 +32,9 @@ func TestSanitizeAttachmentFileName(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
-			got := sanitizeAttachmentFileName(tt.in)
+			got := SanitizeAttachmentFileName(tt.in)
 			if got != tt.want {
-				t.Errorf("sanitizeAttachmentFileName(%q) = %q, want %q", tt.in, got, tt.want)
+				t.Errorf("SanitizeAttachmentFileName(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}

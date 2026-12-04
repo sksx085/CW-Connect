@@ -43,6 +43,7 @@ type Agent struct {
 	backend           string // "exec" | "app_server"
 	sharedChats       bool
 	sharedLive        bool
+	sharedChatSocket  string
 	sharedHosts       []core.SharedChatHost
 	sharedRemotes     map[string]*Agent
 	sharedSSH         *sharedSSHHost
@@ -88,6 +89,10 @@ func New(opts map[string]any) (core.Agent, error) {
 	sharedLive, _ := opts["shared_chat_live"].(bool)
 	if sharedLive && !sharedChats {
 		return nil, fmt.Errorf("codex: shared_chat_live requires shared_chat_workflow")
+	}
+	sharedChatSocket, err := parseSharedChatSocket(opts["shared_chat_socket"])
+	if err != nil {
+		return nil, err
 	}
 
 	var permissionProfile string
@@ -139,6 +144,7 @@ func New(opts map[string]any) (core.Agent, error) {
 		backend:                 backend,
 		sharedChats:             sharedChats,
 		sharedLive:              sharedLive,
+		sharedChatSocket:        sharedChatSocket,
 		appServerURL:            appServerURL,
 		permissionProfile:       permissionProfile,
 		codexHome:               strings.TrimSpace(codexHome),

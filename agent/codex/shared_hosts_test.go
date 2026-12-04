@@ -10,7 +10,10 @@ import (
 func TestSharedSSHHostUsesOriginalDirectoryAndPinnedSSH(t *testing.T) {
 	agent := &Agent{sharedChats: true}
 	err := agent.configureSharedHosts(map[string]any{
-		"mini": map[string]any{"label": "Mac mini", "ssh": "trusted-alias", "codex_cmd": "/opt/remote tools/codex"},
+		"mini": map[string]any{
+			"label": "Mac mini", "ssh": "trusted-alias", "codex_cmd": "/opt/remote tools/codex",
+			"shared_chat_socket": "/tmp/codex control.sock",
+		},
 	}, "MacBook")
 	if err != nil {
 		t.Fatal(err)
@@ -22,6 +25,9 @@ func TestSharedSSHHostUsesOriginalDirectoryAndPinnedSSH(t *testing.T) {
 	target, ok := agent.SharedChatHost("mini")
 	if !ok {
 		t.Fatal("configured host was not found")
+	}
+	if socket := target.(*Agent).sharedChatSocket; socket != "/tmp/codex control.sock" {
+		t.Fatalf("custom socket = %q", socket)
 	}
 	if _, ok := agent.SharedChatHost("unknown"); ok {
 		t.Fatal("an unknown host must not fall back to the local agent")
@@ -38,6 +44,12 @@ func TestSharedSSHHostUsesOriginalDirectoryAndPinnedSSH(t *testing.T) {
 	expected := `cd '/workspace/O'\''Brian' && exec '/opt/remote tools/codex' 'app-server' '-c' 'model="name"'`
 	if remote := cmd.Args[len(cmd.Args)-1]; remote != expected || strings.Contains(remote, "TOKEN") {
 		t.Fatalf("unexpected remote command: %s", remote)
+	}
+}
+
+func TestSharedChatSocketRejectsNonAbsolutePaths(t *testing.T) {
+	if _, err := parseSharedChatSocket("app-server.sock"); err == nil {
+		t.Fatal("relative socket path accepted")
 	}
 }
 

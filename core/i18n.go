@@ -199,7 +199,7 @@ const (
 	MsgSharedHostControl            MsgKey = "shared_host_control"
 	MsgSharedLocalHost              MsgKey = "shared_local_host"
 	MsgSharedHostUnavailable        MsgKey = "shared_host_unavailable"
-	MsgSharedRemoteText             MsgKey = "shared_remote_text"
+	MsgSharedAttachmentUploadFailed MsgKey = "shared_attachment_upload_failed"
 	MsgSharedCancelled              MsgKey = "shared_cancelled"
 	MsgSharedWorkspaces             MsgKey = "shared_workspaces"
 	MsgSharedChats                  MsgKey = "shared_chats"
@@ -855,9 +855,12 @@ var messages = map[MsgKey]map[Language]string{
 		LangEnglish: "This host is unavailable. Choose a host with /switch_chat.", LangChinese: "这台主机暂不可用，发 /switch_chat 重新选择。", LangTraditionalChinese: "這台主機暫不可用，傳送 /switch_chat 重新選擇。",
 		LangJapanese: "このホストを利用できません。/switch_chat で選び直してください。", LangSpanish: "Este equipo no está disponible. Elige uno con /switch_chat.",
 	},
-	MsgSharedRemoteText: {
-		LangEnglish: "Send text to continue on this remote host.", LangChinese: "这台远程主机支持文字续聊，请发送文字。", LangTraditionalChinese: "這台遠端主機支援文字續聊，請傳送文字。",
-		LangJapanese: "このリモートホストで続けるにはテキストを送信してください。", LangSpanish: "Envía texto para continuar en este equipo remoto.",
+	MsgSharedAttachmentUploadFailed: {
+		LangEnglish:            "Could not save the attachments. Check the Codex workspace and send them again.",
+		LangChinese:            "保存附件失败。请确认当前 Codex 工作区可用，再重发附件。",
+		LangTraditionalChinese: "儲存附件失敗。請確認目前的 Codex 工作區可用，再重傳附件。",
+		LangJapanese:           "添付を保存できませんでした。Codex のワークスペースを確認して再送してください。",
+		LangSpanish:            "No se pudieron guardar los archivos adjuntos. Comprueba el espacio de trabajo de Codex y vuelve a enviarlos.",
 	},
 	MsgSharedLiveStatus: {
 		LangEnglish: "%s · %d queued", LangChinese: "%s · 待处理 %d 条", LangTraditionalChinese: "%s · 待處理 %d 則",
@@ -931,11 +934,11 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish: "No hay un turno activo. Envía el texto para empezar un turno.",
 	},
 	MsgSharedLiveTurnUnavailable: {
-		LangEnglish:            "The current turn is unavailable here. Add to it in Codex or send plain text to queue a message.",
-		LangChinese:            "这条连接读不到当前轮次。可在桌面补充，或发普通消息排队。",
-		LangTraditionalChinese: "這條連線讀不到目前輪次。可在桌面補充，或傳送一般訊息排隊。",
-		LangJapanese:           "現在のターンを取得できません。Codex で追記するか、本文を送って待機列に追加してください。",
-		LangSpanish:            "El turno actual no está disponible aquí. Añade el texto en Codex o envíalo sin prefijo para ponerlo en cola.",
+		LangEnglish:            "The current turn is unavailable here. Connect to the Codex App Server running it to insert a message. You can send a regular message to queue it.",
+		LangChinese:            "插入需要连接到运行当前轮的 Codex 后端。发普通消息可以进入原会话队列。",
+		LangTraditionalChinese: "插入需要連線到執行目前輪次的 Codex 後端。傳送一般訊息即可加入原會話的佇列。",
+		LangJapanese:           "追記するには現在のターンを実行中の Codex App Server に接続してください。通常のメッセージを送ると待機列に追加できます。",
+		LangSpanish:            "Para añadir un mensaje al turno actual, conéctate al servidor de Codex que lo ejecuta. Puedes enviar un mensaje normal para ponerlo en cola.",
 	},
 	MsgSharedLiveInsertUsage: {
 		LangEnglish: "Add the message text after 插入：.", LangChinese: "请在「插入：」后面加上要补充的内容。", LangTraditionalChinese: "請在「插入：」後面加上要補充的內容。",

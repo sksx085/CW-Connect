@@ -175,7 +175,7 @@ func SaveFilesToDisk(workDir, messageID string, files []FileAttachment) []string
 	attachDir := filepath.Join(absWorkDir, ".cc-connect", "attachments")
 	scoped := false
 	if messageID != "" {
-		safeMid := sanitizeAttachmentFileName(messageID)
+		safeMid := SanitizeAttachmentFileName(messageID)
 		if safeMid == "" {
 			slog.Warn("SaveFilesToDisk: messageID sanitized to empty, falling back to flat layout", "messageID", messageID)
 		} else {
@@ -189,7 +189,7 @@ func SaveFilesToDisk(workDir, messageID string, files []FileAttachment) []string
 
 	var paths []string
 	for i, f := range files {
-		fname := sanitizeAttachmentFileName(f.FileName)
+		fname := SanitizeAttachmentFileName(f.FileName)
 		if fname == "" {
 			fname = fmt.Sprintf("file_%d_%d", time.Now().UnixNano(), i)
 		}
@@ -292,19 +292,19 @@ func writeAtomicNoOverwrite(dir, name string, data []byte) bool {
 	return true
 }
 
-// sanitizeAttachmentFileName reduces a user-supplied attachment filename to a
+// SanitizeAttachmentFileName reduces a user-supplied attachment filename to a
 // safe basename suitable for joining into an attachment directory. It strips
 // any directory components (both `/` and `\`, the latter so Linux strips
 // Windows-style paths too) and rejects parent / current-directory references.
 // Returns "" when the input cannot produce a safe basename, so callers can
 // fall back to a generated name.
-func sanitizeAttachmentFileName(name string) string {
+func SanitizeAttachmentFileName(name string) string {
 	// Normalize backslashes to forward slashes so filepath.Base on any OS
 	// strips Windows-style separators in attacker-supplied paths too.
 	name = filepath.ToSlash(name)
 	name = strings.ReplaceAll(name, "\\", "/")
 	name = filepath.Base(name)
-	if name == "" || name == "." || name == ".." {
+	if name == "" || name == "." || name == ".." || name == "/" || strings.ContainsRune(name, 0) {
 		return ""
 	}
 	return name

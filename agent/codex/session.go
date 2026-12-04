@@ -240,13 +240,20 @@ func (cs *codexSession) markTurnCompleted() {
 }
 
 func (cs *codexSession) stageImages(prompt string, images []core.ImageAttachment) (string, []string, error) {
+	return stageCodexImages(cs.workDir, prompt, images)
+}
+
+func stageCodexImages(workDir, prompt string, images []core.ImageAttachment) (string, []string, error) {
 	if len(images) == 0 {
 		return prompt, nil, nil
 	}
-
-	imgDir := filepath.Join(cs.workDir, ".cc-connect", "images")
+	absolute, err := filepath.Abs(workDir)
+	if err != nil {
+		return "", nil, fmt.Errorf("codex: resolve image workspace: %w", err)
+	}
+	imgDir := filepath.Join(absolute, ".cc-connect", "images")
 	if err := os.MkdirAll(imgDir, 0o755); err != nil {
-		return "", nil, fmt.Errorf("codexSession: create image dir: %w", err)
+		return "", nil, fmt.Errorf("codex: create image dir: %w", err)
 	}
 
 	imagePaths := make([]string, 0, len(images))
@@ -255,16 +262,16 @@ func (cs *codexSession) stageImages(prompt string, images []core.ImageAttachment
 		// Sessions share imgDir, so reserve a unique path before writing.
 		file, err := os.CreateTemp(imgDir, "img_*"+ext)
 		if err != nil {
-			return "", nil, fmt.Errorf("codexSession: create image: %w", err)
+			return "", nil, fmt.Errorf("codex: create image: %w", err)
 		}
 		fpath := file.Name()
 		_, writeErr := file.Write(img.Data)
 		closeErr := file.Close()
 		if err := errors.Join(writeErr, closeErr); err != nil {
 			if removeErr := os.Remove(fpath); removeErr != nil {
-				slog.Warn("codexSession: remove incomplete image", "path", fpath, "error", removeErr)
+				slog.Warn("codex: remove incomplete image", "path", fpath, "error", removeErr)
 			}
-			return "", nil, fmt.Errorf("codexSession: save image: %w", err)
+			return "", nil, fmt.Errorf("codex: save image: %w", err)
 		}
 		imagePaths = append(imagePaths, fpath)
 	}
