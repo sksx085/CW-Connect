@@ -215,6 +215,10 @@ const (
 	MsgSharedBusy                   MsgKey = "shared_busy"
 	MsgSharedNewReady               MsgKey = "shared_new_ready"
 	MsgSharedSelected               MsgKey = "shared_selected"
+	MsgSharedNow                    MsgKey = "shared_now"
+	MsgSharedNowWorkDir             MsgKey = "shared_now_work_dir"
+	MsgSharedNowEmpty               MsgKey = "shared_now_empty"
+	MsgSharedNowNew                 MsgKey = "shared_now_new"
 	MsgSharedYou                    MsgKey = "shared_you"
 	MsgSharedHistoryMore            MsgKey = "shared_history_more"
 	MsgSharedHistory                MsgKey = "shared_history"
@@ -779,11 +783,11 @@ const (
 
 var messages = map[MsgKey]map[Language]string{
 	MsgSharedHelp: {
-		LangEnglish:            "/switch_chat · Browse workspaces, recent chats, and archives\n/switch_model · Choose a model for this chat\n/switch_reasoning · Choose its reasoning effort\n/history more · Read earlier history",
-		LangChinese:            "/switch_chat · 按工作区、最近记录或归档找聊天\n/switch_model · 给当前聊天换模型\n/switch_reasoning · 选择当前聊天的推理档位\n/history more · 翻看更早的聊天记录",
-		LangTraditionalChinese: "/switch_chat · 按工作區、最近記錄或封存找聊天\n/switch_model · 為目前聊天換模型\n/switch_reasoning · 選擇目前聊天的推理等級\n/history more · 查看更早的聊天記錄",
-		LangJapanese:           "/switch_chat · ワークスペースや最近・アーカイブ済みのチャットを探す\n/switch_model · このチャットのモデルを変更\n/switch_reasoning · 推論レベルを選ぶ\n/history more · 古い履歴を見る",
-		LangSpanish:            "/switch_chat · Busca en espacios, chats recientes y archivados\n/switch_model · Cambia el modelo de este chat\n/switch_reasoning · Elige el esfuerzo de razonamiento\n/history more · Lee el historial anterior",
+		LangEnglish:            "/switch_chat · Browse workspaces, recent chats, and archives\n/now · Show the current chat\n/switch_model · Choose a model for this chat\n/switch_reasoning · Choose its reasoning effort\n/history more · Read earlier history",
+		LangChinese:            "/switch_chat · 按工作区、最近记录或归档找聊天\n/now · 查看当前聊天\n/switch_model · 给当前聊天换模型\n/switch_reasoning · 选择当前聊天的推理档位\n/history more · 翻看更早的聊天记录",
+		LangTraditionalChinese: "/switch_chat · 按工作區、最近記錄或封存找聊天\n/now · 查看目前聊天\n/switch_model · 為目前聊天換模型\n/switch_reasoning · 選擇目前聊天的推理等級\n/history more · 查看更早的聊天記錄",
+		LangJapanese:           "/switch_chat · ワークスペースや最近・アーカイブ済みのチャットを探す\n/now · 現在のチャットを表示\n/switch_model · このチャットのモデルを変更\n/switch_reasoning · 推論レベルを選ぶ\n/history more · 古い履歴を見る",
+		LangSpanish:            "/switch_chat · Busca en espacios, chats recientes y archivados\n/now · Muestra el chat actual\n/switch_model · Cambia el modelo de este chat\n/switch_reasoning · Elige el esfuerzo de razonamiento\n/history more · Lee el historial anterior",
 	},
 	MsgSharedMenuExpired: {
 		LangEnglish: "The menu expired. Open it again to choose an option.", LangChinese: "菜单已过期，请重新打开后选择。",
@@ -1018,6 +1022,25 @@ var messages = map[MsgKey]map[Language]string{
 	MsgSharedSelected: {
 		LangEnglish: "Switched to %s in %s. Send a message to continue.", LangChinese: "已切到「%s」 · %s。直接发消息即可续聊。",
 		LangTraditionalChinese: "已切到「%s」 · %s。直接發訊息即可續聊。", LangJapanese: "「%s」（%s）に切り替えました。メッセージを送って続けられます。", LangSpanish: "Cambiaste a %s en %s. Envía un mensaje para continuar.",
+	},
+	MsgSharedNow: {
+		LangEnglish: "Current Codex chat · %s\nHost · %s", LangChinese: "当前 Codex 聊天 · %s\n主机 · %s",
+		LangTraditionalChinese: "目前 Codex 聊天 · %s\n主機 · %s", LangJapanese: "現在の Codex チャット · %s\nホスト · %s",
+		LangSpanish: "Chat actual de Codex · %s\nEquipo · %s",
+	},
+	MsgSharedNowWorkDir: {
+		LangEnglish: "Workspace · %s", LangChinese: "工作区 · %s", LangTraditionalChinese: "工作區 · %s",
+		LangJapanese: "ワークスペース · %s", LangSpanish: "Espacio de trabajo · %s",
+	},
+	MsgSharedNowEmpty: {
+		LangEnglish: "Choose a Codex chat with /switch_chat.", LangChinese: "当前没有选中的 Codex 聊天。发 /switch_chat 选择。",
+		LangTraditionalChinese: "目前沒有選取的 Codex 聊天。傳送 /switch_chat 選擇。",
+		LangJapanese:           "/switch_chat で Codex チャットを選んでください。", LangSpanish: "Elige un chat de Codex con /switch_chat.",
+	},
+	MsgSharedNowNew: {
+		LangEnglish: "New chat, ready for your first message", LangChinese: "新聊天，发消息即可开始",
+		LangTraditionalChinese: "新聊天，傳送訊息即可開始", LangJapanese: "新しいチャット。メッセージを送って開始できます。",
+		LangSpanish: "Chat nuevo, listo para tu primer mensaje",
 	},
 	MsgSharedYou: {LangEnglish: "You", LangChinese: "你", LangTraditionalChinese: "你", LangJapanese: "あなた", LangSpanish: "Tú"},
 	MsgSharedHistoryMore: {

@@ -109,6 +109,48 @@ func (e *Engine) sharedHostLabel(host SharedChatHost) string {
 	return e.i18n.T(MsgSharedLocalHost)
 }
 
+func (e *Engine) cmdSharedNow(p Platform, msg *Message) {
+	agent, ok := e.sharedWorkflow(p, msg.UserID)
+	if !ok {
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedUnavailable))
+		return
+	}
+	active := e.sessions.FindByID(e.sessions.ActiveSessionID(msg.SessionKey))
+	if active == nil {
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedNowEmpty))
+		return
+	}
+	active.mu.Lock()
+	id, name, dir, hostID := active.AgentSessionID, active.Name, active.SharedChatDir, active.SharedChatHost
+	active.mu.Unlock()
+
+	title := sharedOneLine(name, 80)
+	if id == "" || id == ContinueSession {
+		if dir == "" && hostID == "" {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedNowEmpty))
+			return
+		}
+		title = e.i18n.T(MsgSharedNowNew)
+	} else if title == "" || title == "default" {
+		title = e.i18n.T(MsgSharedUntitled) + " · " + sharedOneLine(id, 12)
+	}
+
+	host := SharedChatHost{ID: hostID, Label: hostID}
+	if router, ok := agent.(SharedChatHostRouter); ok {
+		for _, candidate := range router.SharedChatHosts() {
+			if candidate.ID == hostID {
+				host = candidate
+				break
+			}
+		}
+	}
+	reply := e.i18n.Tf(MsgSharedNow, title, e.sharedHostLabel(host))
+	if dir != "" {
+		reply += "\n" + e.i18n.Tf(MsgSharedNowWorkDir, sharedOneLine(dir, 320))
+	}
+	e.reply(p, msg.ReplyCtx, reply)
+}
+
 func (e *Engine) sharedHostHeading(menu *sharedChatMenu, message MsgKey) string {
 	text := e.i18n.T(message)
 	if len(menu.hosts) > 0 {

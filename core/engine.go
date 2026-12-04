@@ -1232,6 +1232,7 @@ func resolveDisabledCmds(cmds []string) map[string]bool {
 				m[bc.id] = true
 			}
 			m["switch_chat"], m["switch_model"], m["switch_reasoning"] = true, true, true
+			m["now"] = true
 			return m
 		}
 		if id := matchPrefix(c, builtinCommands); id != "" {
@@ -7387,7 +7388,7 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 	cmdID := matchPrefix(cmd, builtinCommands)
 
 	switch cmd {
-	case "switch_chat", "switch_model", "switch_reasoning":
+	case "switch_chat", "switch_model", "switch_reasoning", "now":
 		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
 			cmdID = cmd
 		}
@@ -7428,6 +7429,8 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdSharedModel(p, msg, args)
 	case "switch_reasoning":
 		e.cmdSharedReasoning(p, msg, args)
+	case "now":
+		e.cmdSharedNow(p, msg)
 	case "name":
 		e.cmdName(p, msg, args)
 	case "current":
