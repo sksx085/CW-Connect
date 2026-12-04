@@ -297,8 +297,11 @@ func (a *sharedLiveJourneyAgent) SetSharedLivePermission(_ context.Context, thre
 	return nil
 }
 
-func (*sharedLiveJourneyAgent) SharedLiveReply(_ context.Context, _, turn string) (string, error) {
-	return "Final reply for " + turn, nil
+func (*sharedLiveJourneyAgent) SharedLiveReply(_ context.Context, _, turn string) (SharedLiveReply, error) {
+	return SharedLiveReply{
+		Text: "Final reply for " + turn, Model: "fixture-model", ReasoningEffort: "high", WorkDir: "/fixture/workspace",
+		Usage: &ContextUsage{InputTokens: 52000, CachedInputTokens: 51500, OutputTokens: 493, UsedTokens: 52493, ContextWindow: 480000},
+	}, nil
 }
 
 func TestCUJ_B13_SharedLiveQueueAndInsertFollowTheOriginalTurn(t *testing.T) {
@@ -324,6 +327,7 @@ func testSharedLivePrimary(t *testing.T) {
 	}
 	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
 	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	e.SetReplyFooterEnabled(true)
 	t.Cleanup(func() { _ = e.Stop() })
 	sendMedia := func(content string, images []ImageAttachment, files []FileAttachment) {
 		e.ReceiveMessage(p, &Message{
@@ -377,10 +381,10 @@ func testSharedLivePrimary(t *testing.T) {
 	}}
 	await("「Other topic」 Processing · 0 queued")
 	finished := SharedLiveSnapshot{Status: "active", RecentTurns: []SharedLiveTurn{
-		{ID: "queued-turn", Status: "inProgress"}, {ID: "desktop-turn", Status: "completed"},
+		{ID: "queued-turn", Status: "inProgress"}, {ID: "desktop-turn", Status: "completed", Progress: SharedLiveProgress{Commands: 2}},
 	}}
 	agent.updates["active-chat"] <- finished
-	await("「Desktop topic」 Completed\n\nFinal reply for desktop-turn")
+	await("「Desktop topic」 Completed · ran 2 commands\n\nFinal reply for desktop-turn\n\n*fixture-model · effort:high · out 493 · in 52.0k cw 0 cr 51.5k · ctx 11%\n/fixture/workspace*")
 	agent.updates["active-chat"] <- SharedLiveSnapshot{Status: "idle", RecentTurns: []SharedLiveTurn{
 		{ID: "queued-turn", Status: "completed"}, {ID: "desktop-turn", Status: "completed"},
 	}}
@@ -511,6 +515,39 @@ func TestCUJ_B14_SharedPermissionsAreSavedPerChat(t *testing.T) {
 	send("/switch_chat recent", "Work")
 	send("1", "Switched to")
 	send("/permissions", "Saved permission · Workspace read/write")
+}
+
+func TestCUJ_B15_SharedProgressIntervalFollowsTheWeChatPeer(t *testing.T) {
+	dir := t.TempDir()
+	agent := &sharedLiveJourneyAgent{
+		sharedJourneyAgent: &sharedJourneyAgent{dir: dir, chats: []SharedChat{
+			{ID: "active", Title: "Current task", WorkDir: dir},
+		}},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	store := filepath.Join(dir, "sessions.json")
+	e := NewEngine("test", agent, []Platform{p}, store, LangChinese)
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(content, want string) {
+		t.Helper()
+		prior := len(p.getSent())
+		e.ReceiveMessage(p, &Message{SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", Content: content, ReplyCtx: "ctx"})
+		if got := strings.Join(p.getSent()[prior:], "\n"); !strings.Contains(got, want) {
+			t.Fatalf("After %q, wanted %q, got %q", content, want, got)
+		}
+	}
+	send("/progress", "约每 30 秒")
+	send("/progress 60", "约每 60 秒")
+	send("/switch_chat recent", "Current task")
+	send("1", "已切到")
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	e = NewEngine("test", agent, []Platform{p}, store, LangChinese)
+	send("/progress", "约每 60 秒")
+	send("/progress off", "处理结束后会发结果")
+	send("/progress 0", "过程提醒已关闭")
+	send("/progress default", "约每 30 秒")
 }
 
 func testSharedLiveOtherWriter(t *testing.T) {

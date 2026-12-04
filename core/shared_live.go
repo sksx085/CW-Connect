@@ -18,7 +18,7 @@ type SharedLiveChatAgent interface {
 	WatchSharedLive(context.Context, string, func(SharedLiveSnapshot) bool) error
 	SubmitSharedLive(context.Context, string, SharedChatSettings, SharedLiveInput) (SharedLiveSubmission, error)
 	SetSharedLivePreferences(context.Context, string, SharedChatSettings, bool, bool) error
-	SharedLiveReply(context.Context, string, string) (string, error)
+	SharedLiveReply(context.Context, string, string) (SharedLiveReply, error)
 }
 
 type SharedLivePermissionAgent interface {
@@ -41,6 +41,12 @@ type SharedLiveTurn struct {
 type SharedLiveProgress struct {
 	Commands, Searches, Edits, ExternalTools int
 	Note                                     string
+}
+
+type SharedLiveReply struct {
+	Text, Model, ReasoningEffort, WorkDir, HomeDir string
+	Usage                                          *ContextUsage
+	Progress                                       SharedLiveProgress
 }
 
 type SharedLiveInput struct {

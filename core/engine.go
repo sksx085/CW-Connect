@@ -1235,6 +1235,7 @@ func resolveDisabledCmds(cmds []string) map[string]bool {
 			m["switch_chat"], m["switch_model"], m["switch_reasoning"] = true, true, true
 			m["now"] = true
 			m["permissions"] = true
+			m["progress"] = true
 			m["bug_collect"] = true
 			return m
 		}
@@ -7388,7 +7389,7 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 	cmdID := matchPrefix(cmd, builtinCommands)
 
 	switch cmd {
-	case "switch_chat", "switch_model", "switch_reasoning", "now", "permissions":
+	case "switch_chat", "switch_model", "switch_reasoning", "now", "permissions", "progress":
 		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
 			cmdID = cmd
 		}
@@ -7437,6 +7438,8 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdSharedNow(p, msg)
 	case "permissions":
 		e.cmdSharedPermissions(p, msg, args)
+	case "progress":
+		e.cmdSharedProgress(p, msg, args)
 	case "bug_collect":
 		e.cmdBugCollect(p, msg)
 	case "name":
@@ -8605,38 +8608,7 @@ func (e *Engine) buildClaudeStatusLineFooter(agent Agent, session AgentSession, 
 
 	var line1 string
 	if e.showContextIndicator {
-		used := usage.UsedTokens
-		if used <= 0 {
-			used = usage.InputTokens + usage.CachedInputTokens + usage.CacheCreationInputTokens
-		}
-		pct := int(math.Round(float64(used) * 100 / float64(usage.ContextWindow)))
-		if pct < 0 {
-			pct = 0
-		}
-		if pct > 100 {
-			pct = 100
-		}
-
-		// Compose:
-		//   <model id> · [effort:X ·] out N · in N cw N cr N · ctx N%
-		// `·` separates major segments; tokens-in tier (in/cw/cr) groups under
-		// one segment because cw/cr are just cache-tiered variants of input.
-		// Raw model id is preserved (e.g. "claude-opus-4-7[1m]") for diagnostic
-		// clarity over a prettified display name.
-		var line1Parts []string
-		if model := strings.TrimSpace(replyFooterModel(session, agent)); model != "" {
-			line1Parts = append(line1Parts, model)
-		}
-		if effort := strings.TrimSpace(replyFooterReasoningEffort(session, agent)); effort != "" {
-			line1Parts = append(line1Parts, "effort:"+effort)
-		}
-		line1Parts = append(line1Parts, fmt.Sprintf("out %s", formatStatusTokenCount(usage.OutputTokens)))
-		line1Parts = append(line1Parts, fmt.Sprintf("in %s cw %s cr %s",
-			formatStatusTokenCount(usage.InputTokens),
-			formatStatusTokenCount(usage.CacheCreationInputTokens),
-			formatStatusTokenCount(usage.CachedInputTokens)))
-		line1Parts = append(line1Parts, fmt.Sprintf("ctx %d%%", pct))
-		line1 = strings.Join(line1Parts, " · ")
+		line1 = formatReplyMetricLine(replyFooterModel(session, agent), replyFooterReasoningEffort(session, agent), usage)
 	}
 
 	var line2 string
@@ -8654,6 +8626,33 @@ func (e *Engine) buildClaudeStatusLineFooter(agent Agent, session AgentSession, 
 	default:
 		return ""
 	}
+}
+
+func formatReplyMetricLine(model, effort string, usage *ContextUsage) string {
+	var parts []string
+	if model = strings.TrimSpace(model); model != "" {
+		parts = append(parts, model)
+	}
+	if effort = strings.TrimSpace(effort); effort != "" {
+		parts = append(parts, "effort:"+effort)
+	}
+	if usage == nil {
+		return strings.Join(parts, " · ")
+	}
+	parts = append(parts, fmt.Sprintf("out %s", formatStatusTokenCount(usage.OutputTokens)))
+	parts = append(parts, fmt.Sprintf("in %s cw %s cr %s",
+		formatStatusTokenCount(usage.InputTokens),
+		formatStatusTokenCount(usage.CacheCreationInputTokens),
+		formatStatusTokenCount(usage.CachedInputTokens)))
+	if usage.ContextWindow > 0 {
+		used := usage.UsedTokens
+		if used <= 0 {
+			used = usage.InputTokens + usage.CachedInputTokens + usage.CacheCreationInputTokens
+		}
+		pct := int(math.Round(float64(used) * 100 / float64(usage.ContextWindow)))
+		parts = append(parts, fmt.Sprintf("ctx %d%%", min(100, max(0, pct))))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // sendChunksWithStatusFooter splits body across maxPlatformMessageLen and sends
@@ -10269,6 +10268,9 @@ func (e *Engine) cmdHelp(p Platform, msg *Message) {
 		if root, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
 			text = e.i18n.T(MsgSharedHelp) + "\n\n" + text
 			if live, enabled := liveChatAgent(root); enabled {
+				if !e.commandDisabledFor(msg.UserID, "progress") {
+					text = e.i18n.T(MsgSharedProgressHelp) + "\n" + text
+				}
 				if _, supported := live.(SharedLivePermissionAgent); supported && !e.commandDisabledFor(msg.UserID, "permissions") {
 					text = e.i18n.T(MsgSharedPermissionHelp) + "\n\n" + text
 				}

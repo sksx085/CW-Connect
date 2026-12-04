@@ -29,6 +29,7 @@ type codexSnakeTokenUsage struct {
 	TotalTokens           int `json:"total_tokens"`
 	InputTokens           int `json:"input_tokens"`
 	CachedInputTokens     int `json:"cached_input_tokens"`
+	CacheWriteInputTokens int `json:"cache_write_input_tokens"`
 	OutputTokens          int `json:"output_tokens"`
 	ReasoningOutputTokens int `json:"reasoning_output_tokens"`
 }
@@ -60,7 +61,7 @@ func contextUsageFromCamel(usage codexTokenUsage, contextWindow int) *core.Conte
 }
 
 func contextUsageFromSnake(usage codexSnakeTokenUsage, contextWindow int) *core.ContextUsage {
-	return contextUsageFromParts(
+	result := contextUsageFromParts(
 		currentContextTokens(usage.TotalTokens, usage.InputTokens, usage.OutputTokens),
 		usage.TotalTokens,
 		usage.InputTokens,
@@ -69,6 +70,10 @@ func contextUsageFromSnake(usage codexSnakeTokenUsage, contextWindow int) *core.
 		usage.ReasoningOutputTokens,
 		contextWindow,
 	)
+	if result != nil {
+		result.CacheCreationInputTokens = usage.CacheWriteInputTokens
+	}
+	return result
 }
 
 func currentContextTokens(totalTokens, inputTokens, outputTokens int) int {
@@ -205,6 +210,14 @@ func readContextUsageFromRollout(path string) (*core.ContextUsage, error) {
 }
 
 func readContextUsageFromRolloutTail(f *os.File) (*core.ContextUsage, error) {
+	data, err := readCodexRolloutTail(f)
+	if err != nil {
+		return nil, err
+	}
+	return parseContextUsageFromRolloutBytes(data), nil
+}
+
+func readCodexRolloutTail(f *os.File) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -228,7 +241,7 @@ func readContextUsageFromRolloutTail(f *os.File) (*core.ContextUsage, error) {
 			buf = buf[idx+1:]
 		}
 	}
-	return parseContextUsageFromRolloutBytes(buf), nil
+	return buf, nil
 }
 
 func parseContextUsageFromRolloutBytes(data []byte) *core.ContextUsage {

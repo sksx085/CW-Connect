@@ -60,15 +60,15 @@ func TestLiveSnapshotOnlyIncludesPublicProgressAndQueueState(t *testing.T) {
 		case "thread/read":
 			return json.RawMessage(`{"thread":{"id":"shared","status":{"type":"active","activeFlags":["waitingOnApproval"]}}}`)
 		case "thread/turns/list":
-			if strings.Contains(string(params), `"summary"`) {
-				return json.RawMessage(`{"data":[{"id":"live","status":"inProgress","items":[
-					{"type":"reasoning","text":"private-thought","summary":["private-summary"]},
-					{"type":"commandExecution","status":"completed","command":"private-command"},
-					{"type":"fileChange","status":"completed","changes":["private-edit"]},
-					{"type":"agentMessage","phase":"commentary","text":"Checking the current results"},
-					{"type":"mcpToolCall","status":"inProgress","arguments":"private-tool"}]}]}`)
-			}
 			return json.RawMessage(`{"data":[{"id":"live","status":"inProgress"},{"id":"old","status":"completed"}]}`)
+		case "thread/items/list":
+			return json.RawMessage(`{"data":[
+				{"item":{"type":"reasoning","text":"private-thought","summary":["private-summary"]}},
+				{"item":{"type":"commandExecution","status":"completed","command":"private-command"}},
+				{"item":{"type":"fileChange","status":"completed","changes":["private-edit"]}},
+				{"item":{"type":"agentMessage","phase":"commentary","text":"Checking the current results"}},
+				{"item":{"type":"mcpToolCall","status":"inProgress","arguments":"private-tool"}}
+			]}`)
 		case "thread/queue/list":
 			return json.RawMessage(`{"data":[{"id":"1","clientUserMessageId":"q","input":[{"type":"text","text":"private-queued"}]}]}`)
 		default:
@@ -76,6 +76,7 @@ func TestLiveSnapshotOnlyIncludesPublicProgressAndQueueState(t *testing.T) {
 			return nil
 		}
 	})
+	rpc.capture = &liveProgressCapture{threadID: "shared"}
 	snapshot, err := rpc.snapshot(context.Background(), "shared")
 	if err != nil {
 		t.Fatal(err)
@@ -83,9 +84,60 @@ func TestLiveSnapshotOnlyIncludesPublicProgressAndQueueState(t *testing.T) {
 	if snapshot.Status != "active" || snapshot.Pending != 1 || len(snapshot.WaitingFor) != 1 || len(snapshot.RecentTurns) != 2 {
 		t.Fatalf("Unexpected state: %+v", snapshot)
 	}
-	want := core.SharedLiveProgress{Commands: 1, Edits: 1, Note: "Checking the current results"}
+	want := core.SharedLiveProgress{Commands: 1, Edits: 1, ExternalTools: 1, Note: "Checking the current results"}
 	if snapshot.RecentTurns[0].Progress != want {
 		t.Fatalf("Progress = %+v, want %+v", snapshot.RecentTurns[0].Progress, want)
+	}
+}
+
+func TestLiveReplyIncludesCallsFromBeforeTheFinalAnswer(t *testing.T) {
+	rpc := liveTestRPC(t, func(method string, params json.RawMessage) any {
+		if method != "thread/items/list" || !strings.Contains(string(params), `"turnId":"finished"`) {
+			t.Errorf("Unexpected request: %s %s", method, params)
+		}
+		if strings.Contains(string(params), `"cursor":"earlier"`) {
+			return json.RawMessage(`{"data":[
+				{"item":{"id":"command","type":"commandExecution","status":"inProgress","command":"private command"}},
+				{"item":{"id":"search","type":"webSearch","query":"private search"}}
+			]}`)
+		}
+		return json.RawMessage(`{"data":[
+			{"item":{"id":"answer","type":"agentMessage","phase":"final_answer","text":"**Result**\n\n- Shipped."}},
+			{"item":{"id":"command","type":"commandExecution","status":"completed"}},
+			{"item":{"id":"reasoning","type":"reasoning","text":"private reasoning"}}
+		],"nextCursor":"earlier"}`)
+	})
+	reply, err := rpc.readLiveReply(context.Background(), "shared", "finished")
+	if err != nil || reply.Text != "**Result**\n\n- Shipped." {
+		t.Fatalf("reply = %+v, err = %v", reply, err)
+	}
+	if want := (core.SharedLiveProgress{Commands: 1, Searches: 1}); reply.Progress != want {
+		t.Fatalf("progress = %+v, want %+v", reply.Progress, want)
+	}
+}
+
+func TestLiveReplyMetricsBelongToTheFinishedTurn(t *testing.T) {
+	data := []byte(`{"type":"event_msg","payload":{"type":"task_started","turn_id":"first"}}
+{"type":"turn_context","payload":{"turn_id":"first","model":"model-first","effort":"high","cwd":"/workspace/first"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"output_tokens":24,"cached_input_tokens":80,"cache_write_input_tokens":12,"total_tokens":124},"model_context_window":1000}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"first"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"next"}}
+{"type":"turn_context","payload":{"turn_id":"next","model":"model-next","effort":"low","cwd":"/workspace/next"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"output_tokens":40,"total_tokens":240},"model_context_window":2000}}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"next"}}
+`)
+	var reply core.SharedLiveReply
+	readLiveTurnMetadata(data, "first", &reply)
+	if reply.Model != "model-first" || reply.ReasoningEffort != "high" || reply.WorkDir != "/workspace/first" ||
+		reply.Usage == nil || reply.Usage.OutputTokens != 24 || reply.Usage.CacheCreationInputTokens != 12 ||
+		reply.Usage.CachedInputTokens != 80 || reply.Usage.ContextWindow != 1000 {
+		t.Fatalf("wrong turn metadata: %+v, usage %+v", reply, reply.Usage)
+	}
+	var missing core.SharedLiveReply
+	readLiveTurnMetadata(data, "unrelated", &missing)
+	if missing.Model != "" || missing.Usage != nil {
+		t.Fatalf("borrowed metadata from another turn: %+v", missing)
 	}
 }
 

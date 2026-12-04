@@ -12,32 +12,44 @@ import (
 	"time"
 )
 
-const (
-	sharedLiveProgressInterval = 30 * time.Second
-	sharedLiveQuietInterval    = 75 * time.Second
-)
-
 type sharedLiveFeedback struct {
 	turnID   string
-	sentAt   time.Time
-	progress SharedLiveProgress
+	lastAt   time.Time
+	reported SharedLiveProgress
 }
 
-func (f *sharedLiveFeedback) next(now time.Time, turn SharedLiveTurn) MsgKey {
+func (f *sharedLiveFeedback) due(now time.Time, turn SharedLiveTurn, interval time.Duration) bool {
 	if turn.ID != f.turnID {
-		*f = sharedLiveFeedback{turnID: turn.ID, sentAt: now}
-		return ""
+		*f = sharedLiveFeedback{turnID: turn.ID, lastAt: now}
+		return false
 	}
-	silence := now.Sub(f.sentAt)
-	if silence >= sharedLiveProgressInterval && turn.Progress != (SharedLiveProgress{}) && turn.Progress != f.progress {
-		f.progress, f.sentAt = turn.Progress, now
-		return MsgSharedLiveProgress
+	if interval <= 0 || now.Sub(f.lastAt) < interval {
+		return false
 	}
-	if silence >= sharedLiveQuietInterval {
-		f.sentAt = now
-		return MsgSharedLiveStillWorking
+	f.lastAt = now
+	return true
+}
+
+func (p SharedLiveProgress) since(previous SharedLiveProgress) SharedLiveProgress {
+	p.Commands = max(0, p.Commands-previous.Commands)
+	p.Searches = max(0, p.Searches-previous.Searches)
+	p.Edits = max(0, p.Edits-previous.Edits)
+	p.ExternalTools = max(0, p.ExternalTools-previous.ExternalTools)
+	if p.Note == previous.Note {
+		p.Note = ""
 	}
-	return ""
+	return p
+}
+
+func (p SharedLiveProgress) merge(other SharedLiveProgress) SharedLiveProgress {
+	p.Commands = max(p.Commands, other.Commands)
+	p.Searches = max(p.Searches, other.Searches)
+	p.Edits = max(p.Edits, other.Edits)
+	p.ExternalTools = max(p.ExternalTools, other.ExternalTools)
+	if other.Note != "" {
+		p.Note = other.Note
+	}
+	return p
 }
 
 type sharedLiveWatchKey struct {
@@ -48,6 +60,7 @@ type sharedLiveWatch struct {
 	key       sharedLiveWatchKey
 	sessionID string
 	title     string
+	userID    string
 	agent     SharedLiveChatAgent
 	platform  Platform
 
@@ -265,7 +278,7 @@ func (e *Engine) ensureSharedLiveWatch(p Platform, msg *Message, session *Sessio
 	for {
 		candidate := &sharedLiveWatch{
 			key: key, sessionID: session.ID, title: sharedOneLine(session.GetName(), 45), agent: agent,
-			platform: p, replyCtx: msg.ReplyCtx, touched: time.Now(),
+			userID: msg.UserID, platform: p, replyCtx: msg.ReplyCtx, touched: time.Now(),
 		}
 		existing, loaded := e.sharedLiveWatches.LoadOrStore(key, candidate)
 		if !loaded {
@@ -327,9 +340,13 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 			for i := len(snapshot.RecentTurns) - 1; i >= 0; i-- {
 				turn := snapshot.RecentTurns[i]
 				if outcome := endedSharedLiveTurn(turn.Status); outcome != "" && turn.ID != "" && !seen[turn.ID] {
-					err := e.reportSharedLiveCompletion(w, replyCtx, title, turn, outcome)
-					delivered = delivered && err == nil
-					seen[turn.ID] = err == nil
+					var reported SharedLiveProgress
+					if turn.ID == feedback.turnID {
+						reported = feedback.reported
+					}
+					sent := e.reportSharedLiveCompletion(w, replyCtx, title, turn, outcome, reported)
+					delivered = delivered && sent
+					seen[turn.ID] = sent
 				}
 			}
 			selected := e.sessions.ActiveSessionID(w.key.peer) == w.sessionID
@@ -343,16 +360,17 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 			if selected && state == MsgSharedLiveRunning && len(snapshot.RecentTurns) > 0 &&
 				snapshot.RecentTurns[0].Status == "inProgress" && snapshot.RecentTurns[0].ID != "" {
 				current := snapshot.RecentTurns[0]
-				switch feedback.next(now, current) {
-				case MsgSharedLiveProgress:
-					e.reportSharedLiveProgress(w.platform, replyCtx, title, current.Progress)
-				case MsgSharedLiveStillWorking:
-					e.send(w.platform, replyCtx, e.i18n.Tf(MsgSharedLiveNotice, title, e.i18n.T(MsgSharedLiveStillWorking)))
+				interval, hint := e.sharedProgressSettings(w.key.peer)
+				if feedback.due(now, current, interval) {
+					hint = hint && !e.commandDisabledFor(w.userID, "progress")
+					if e.reportSharedLiveProgress(w, replyCtx, title, current.Progress.since(feedback.reported), hint) {
+						feedback.reported = feedback.reported.merge(current.Progress)
+					}
 				}
 			} else {
 				// Paused turns and chats the user has left don't send
 				// progress reminders. Allow an interval after returning.
-				feedback.sentAt = now
+				feedback.lastAt = now
 			}
 			retryDelay = 4 * time.Second
 			if !selected && delivered && snapshot.Pending == 0 && snapshot.Status != "active" && time.Since(touched) > time.Minute {
@@ -385,27 +403,71 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 	}
 }
 
-func (e *Engine) reportSharedLiveCompletion(w *sharedLiveWatch, replyCtx any, title string, turn SharedLiveTurn, outcome MsgKey) error {
-	content := e.i18n.Tf(MsgSharedLiveNotice, title, e.i18n.T(outcome))
+func (e *Engine) reportSharedLiveCompletion(w *sharedLiveWatch, replyCtx any, title string, turn SharedLiveTurn, outcome MsgKey, reported SharedLiveProgress) bool {
+	var reply SharedLiveReply
 	if outcome == MsgSharedLiveCompleted {
 		ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 		defer cancel()
-		text, err := w.agent.SharedLiveReply(ctx, w.key.thread, turn.ID)
+		var err error
+		reply, err = w.agent.SharedLiveReply(ctx, w.key.thread, turn.ID)
 		if err != nil {
 			slog.Warn("read finished shared Codex response", "error", err)
-		} else if strings.TrimSpace(text) != "" {
-			content += "\n\n" + text
 		}
 	}
-	for _, part := range SplitMessageCodeFenceAware(content, maxPlatformMessageLen) {
-		if err := e.sendWithError(w.platform, replyCtx, part); err != nil {
-			return err
-		}
+	status := e.i18n.T(outcome)
+	details := turn.Progress.merge(reply.Progress).since(reported)
+	details.Note = ""
+	if actions := e.sharedProgressText(details); actions != "" {
+		status += " · " + actions
 	}
-	return nil
+	content := e.i18n.Tf(MsgSharedLiveNotice, title, status)
+	if strings.TrimSpace(reply.Text) != "" {
+		content += "\n\n" + reply.Text
+	}
+	return sendChunksWithStatusFooter(e.ctx, w.platform, replyCtx, content, e.sharedLiveReplyFooter(w.key.host, reply), e.sendWithError)
 }
 
-func (e *Engine) reportSharedLiveProgress(p Platform, replyCtx any, title string, progress SharedLiveProgress) {
+func (e *Engine) sharedLiveReplyFooter(host string, reply SharedLiveReply) string {
+	if !e.replyFooterEnabled {
+		return ""
+	}
+	var lines []string
+	if e.showContextIndicator {
+		if metrics := formatReplyMetricLine(reply.Model, reply.ReasoningEffort, reply.Usage); metrics != "" {
+			lines = append(lines, metrics)
+		}
+	}
+	if e.showWorkdirIndicator && reply.WorkDir != "" {
+		dir := reply.WorkDir
+		if host == "" {
+			dir = compactReplyFooterPath(dir)
+		} else if relative, ok := replyFooterHomeRelativePath(dir, reply.HomeDir); ok {
+			dir = relative
+		}
+		lines = append(lines, dir)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (e *Engine) reportSharedLiveProgress(w *sharedLiveWatch, replyCtx any, title string, progress SharedLiveProgress, hint bool) bool {
+	text := e.i18n.Tf(MsgSharedLiveNotice, title, e.i18n.T(MsgSharedLiveStillWorking))
+	if detail := e.sharedProgressText(progress); detail != "" {
+		text = e.i18n.Tf(MsgSharedLiveProgress, title, detail)
+	}
+	if hint {
+		text += "\n" + e.i18n.T(MsgSharedProgressHint)
+	}
+	if err := e.sendWithError(w.platform, replyCtx, text); err != nil {
+		slog.Debug("send shared Codex progress", "error", err)
+		return false
+	}
+	if hint {
+		e.sessions.saveSharedProgressPreference(w.key.peer, nil)
+	}
+	return true
+}
+
+func (e *Engine) sharedProgressText(progress SharedLiveProgress) string {
 	var steps []string
 	for _, step := range []struct {
 		count int
@@ -420,12 +482,10 @@ func (e *Engine) reportSharedLiveProgress(p Platform, replyCtx any, title string
 			steps = append(steps, e.i18n.Tf(step.label, step.count))
 		}
 	}
-	if note := sharedOneLine(progress.Note, 180); note != "" {
+	if note := sharedOneLine(progress.Note, 100); note != "" {
 		steps = append(steps, strings.TrimRight(note, ".。"))
 	}
-	if len(steps) > 0 {
-		e.send(p, replyCtx, e.i18n.Tf(MsgSharedLiveProgress, title, strings.Join(steps, "，")))
-	}
+	return strings.Join(steps, e.i18n.T(MsgSharedProgressSeparator))
 }
 
 func (e *Engine) persistSharedLivePreference(p Platform, msg *Message, current *Session, settings SharedChatSettings, model, effort bool) bool {

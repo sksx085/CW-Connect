@@ -278,6 +278,13 @@ const (
 	MsgSharedLiveProgressSearches   MsgKey = "shared_live_progress_searches"
 	MsgSharedLiveProgressEdits      MsgKey = "shared_live_progress_edits"
 	MsgSharedLiveProgressTools      MsgKey = "shared_live_progress_tools"
+	MsgSharedProgressHelp           MsgKey = "shared_progress_help"
+	MsgSharedProgressUsage          MsgKey = "shared_progress_usage"
+	MsgSharedProgressEvery          MsgKey = "shared_progress_every"
+	MsgSharedProgressOff            MsgKey = "shared_progress_off"
+	MsgSharedProgressHint           MsgKey = "shared_progress_hint"
+	MsgSharedProgressUnavailable    MsgKey = "shared_progress_unavailable"
+	MsgSharedProgressSeparator      MsgKey = "shared_progress_separator"
 	MsgSharedReasoningUnavailable   MsgKey = "shared_reasoning_unavailable"
 	MsgSharedReasoningNoChoices     MsgKey = "shared_reasoning_no_choices"
 	MsgSharedReasoningCurrent       MsgKey = "shared_reasoning_current"
@@ -1090,20 +1097,63 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish: "Codex sigue trabajando en este turno.",
 	},
 	MsgSharedLiveProgressCommands: {
-		LangEnglish: "%d commands ran", LangChinese: "已运行 %d 项命令", LangTraditionalChinese: "已執行 %d 項指令",
-		LangJapanese: "コマンド %d 件を実行済み", LangSpanish: "%d comandos ejecutados",
+		LangEnglish: "ran %d commands", LangChinese: "运行 %d 项命令", LangTraditionalChinese: "執行 %d 項指令",
+		LangJapanese: "コマンド %d 件を実行", LangSpanish: "%d comandos ejecutados",
 	},
 	MsgSharedLiveProgressSearches: {
-		LangEnglish: "%d searches performed", LangChinese: "已搜索 %d 次", LangTraditionalChinese: "已搜尋 %d 次",
-		LangJapanese: "検索 %d 件を実行済み", LangSpanish: "%d búsquedas completadas",
+		LangEnglish: "started %d searches", LangChinese: "发起 %d 次搜索", LangTraditionalChinese: "啟動 %d 次搜尋",
+		LangJapanese: "検索 %d 件を開始", LangSpanish: "%d búsquedas iniciadas",
 	},
 	MsgSharedLiveProgressEdits: {
-		LangEnglish: "%d edits applied", LangChinese: "已完成 %d 项文件修改", LangTraditionalChinese: "已完成 %d 項檔案修改",
-		LangJapanese: "ファイル変更 %d 件を適用済み", LangSpanish: "%d cambios aplicados",
+		LangEnglish: "worked on %d file changes", LangChinese: "处理 %d 项文件改动", LangTraditionalChinese: "處理 %d 項檔案變更",
+		LangJapanese: "ファイル変更 %d 件を処理", LangSpanish: "%d cambios de archivos en curso",
 	},
 	MsgSharedLiveProgressTools: {
-		LangEnglish: "%d tool calls ended", LangChinese: "已结束 %d 次工具调用", LangTraditionalChinese: "已結束 %d 次工具呼叫",
-		LangJapanese: "ツール呼び出し %d 件が終了", LangSpanish: "%d llamadas a herramientas terminadas",
+		LangEnglish: "made %d other tool calls", LangChinese: "调用其他工具 %d 次", LangTraditionalChinese: "呼叫其他工具 %d 次",
+		LangJapanese: "その他のツール呼び出し %d 件", LangSpanish: "%d llamadas a otras herramientas",
+	},
+	MsgSharedProgressHelp: {
+		LangEnglish: "/progress · View or change the update interval", LangChinese: "/progress · 查看或调整进度提醒间隔",
+		LangTraditionalChinese: "/progress · 查看或調整進度提醒間隔", LangJapanese: "/progress · 進捗通知の間隔を確認または変更",
+		LangSpanish: "/progress · Consulta o cambia el intervalo de avisos",
+	},
+	MsgSharedProgressUsage: {
+		LangEnglish:            "Send /progress 60 for one-minute updates, /progress off to pause them, or /progress default to restore 30 seconds.",
+		LangChinese:            "发 /progress 60 改为每分钟提醒，发 /progress off 关闭过程提醒，发 /progress default 恢复 30 秒。",
+		LangTraditionalChinese: "傳 /progress 60 改為每分鐘提醒、/progress off 關閉過程提醒，或 /progress default 恢復 30 秒。",
+		LangJapanese:           "/progress 60 で 1 分間隔、/progress off で進捗通知を停止、/progress default で 30 秒に戻せます。",
+		LangSpanish:            "Envía /progress 60 para avisos cada minuto, /progress off para pausarlos o /progress default para volver a 30 segundos.",
+	},
+	MsgSharedProgressEvery: {
+		LangEnglish:            "This assistant sends updates about every %d seconds while Codex is working.",
+		LangChinese:            "已设置为 Codex 处理中约每 %d 秒提醒一次。",
+		LangTraditionalChinese: "已設定為 Codex 處理中約每 %d 秒提醒一次。",
+		LangJapanese:           "Codex の処理中は約 %d 秒ごとに進捗をお知らせします。",
+		LangSpanish:            "Este asistente enviará avisos cada %d segundos aproximadamente mientras trabaja Codex.",
+	},
+	MsgSharedProgressOff: {
+		LangEnglish:            "Periodic updates are off. You’ll still get the result when the turn finishes.",
+		LangChinese:            "过程提醒已关闭。处理结束后会发结果。",
+		LangTraditionalChinese: "過程提醒已關閉。處理結束後會傳送結果。",
+		LangJapanese:           "進捗の定期通知を停止しました。処理が終わったら結果をお知らせします。",
+		LangSpanish:            "Los avisos periódicos están desactivados. Recibirás el resultado al finalizar.",
+	},
+	MsgSharedProgressHint: {
+		LangEnglish:            "For fewer updates, send /progress 60 to get one per minute.",
+		LangChinese:            "想少收一点提醒，可以发 /progress 60 改为每分钟一次。",
+		LangTraditionalChinese: "想少收一點提醒，可以傳 /progress 60 改為每分鐘一次。",
+		LangJapanese:           "通知を減らすには、/progress 60 で 1 分間隔にできます。",
+		LangSpanish:            "Para recibir menos avisos, envía /progress 60 y tendrás uno por minuto.",
+	},
+	MsgSharedProgressUnavailable: {
+		LangEnglish:            "Progress updates require a live Codex connection.",
+		LangChinese:            "调整进度提醒需要启用 Codex 实时连接。",
+		LangTraditionalChinese: "調整進度提醒需要啟用 Codex 即時連線。",
+		LangJapanese:           "進捗通知を調整するには Codex へのライブ接続が必要です。",
+		LangSpanish:            "Los avisos de progreso requieren una conexión activa con Codex.",
+	},
+	MsgSharedProgressSeparator: {
+		LangEnglish: ", ", LangChinese: "，", LangTraditionalChinese: "，", LangJapanese: "、", LangSpanish: ", ",
 	},
 	MsgSharedCancelled: {
 		LangEnglish: "Menu closed.", LangChinese: "菜单已关闭。", LangTraditionalChinese: "選單已關閉。", LangJapanese: "メニューを閉じました。", LangSpanish: "Menú cerrado.",

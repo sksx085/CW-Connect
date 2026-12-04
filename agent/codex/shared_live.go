@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -159,6 +161,7 @@ func (a *Agent) withSharedDaemon(ctx context.Context, use func(*liveDaemonRPC) e
 type liveThread struct {
 	ID     string `json:"id"`
 	Cwd    string `json:"cwd"`
+	Path   string `json:"path"`
 	Status struct {
 		Type  string   `json:"type"`
 		Flags []string `json:"activeFlags"`
@@ -177,19 +180,17 @@ func (rpc *liveDaemonRPC) thread(ctx context.Context, method string, params map[
 }
 
 type liveItem struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	Status string `json:"status"`
-	Phase  string `json:"phase"`
-	Text   string `json:"text"`
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Phase string `json:"phase"`
+	Text  string `json:"text"`
 }
 
 type liveTurn struct {
-	ID          string     `json:"id"`
-	Status      string     `json:"status"`
-	StartedAt   *int64     `json:"startedAt"`
-	CompletedAt *int64     `json:"completedAt"`
-	Items       []liveItem `json:"items"`
+	ID          string `json:"id"`
+	Status      string `json:"status"`
+	StartedAt   *int64 `json:"startedAt"`
+	CompletedAt *int64 `json:"completedAt"`
 }
 
 func (turn liveTurn) hasUnfinishedHistory() bool {
@@ -197,9 +198,11 @@ func (turn liveTurn) hasUnfinishedHistory() bool {
 }
 
 type liveProgressCapture struct {
-	threadID string
-	turnID   string
-	items    []liveItem
+	threadID    string
+	turnID      string
+	items       []liveItem
+	historyTurn string
+	history     []liveItem
 }
 
 func (c *liveProgressCapture) observe(method string, raw json.RawMessage) {
@@ -209,7 +212,7 @@ func (c *liveProgressCapture) observe(method string, raw json.RawMessage) {
 		if json.Unmarshal(raw, &event) == nil && event.ThreadID == c.threadID && event.Turn.ID != "" {
 			c.turnID, c.items = event.Turn.ID, nil
 		}
-	case "item/completed":
+	case "item/started", "item/completed":
 		var event struct {
 			ThreadID string   `json:"threadId"`
 			TurnID   string   `json:"turnId"`
@@ -220,10 +223,11 @@ func (c *liveProgressCapture) observe(method string, raw json.RawMessage) {
 		}
 		switch event.Item.Type {
 		case "agentMessage":
-			if event.Item.Phase != "commentary" {
+			if method != "item/completed" || event.Item.Phase != "commentary" {
 				return
 			}
-		case "commandExecution", "fileChange", "webSearch", "mcpToolCall", "dynamicToolCall":
+		case "commandExecution", "fileChange", "webSearch", "mcpToolCall", "dynamicToolCall",
+			"collabAgentToolCall", "imageGeneration", "imageView":
 		default:
 			return
 		}
@@ -255,19 +259,13 @@ func summarizeLiveItems(stored, observed []liveItem) core.SharedLiveProgress {
 			// text, file contents and tool outputs do not enter this summary.
 			switch item.Type {
 			case "commandExecution":
-				if item.Status == "completed" || item.Status == "failed" {
-					progress.Commands++
-				}
+				progress.Commands++
 			case "fileChange":
-				if item.Status == "completed" {
-					progress.Edits++
-				}
+				progress.Edits++
 			case "webSearch":
 				progress.Searches++
-			case "mcpToolCall", "dynamicToolCall":
-				if item.Status == "completed" || item.Status == "failed" {
-					progress.ExternalTools++
-				}
+			case "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "imageGeneration", "imageView":
+				progress.ExternalTools++
 			case "agentMessage":
 				if item.Phase == "commentary" && strings.TrimSpace(item.Text) != "" {
 					note := []rune(strings.TrimSpace(item.Text))
@@ -311,24 +309,32 @@ func (rpc *liveDaemonRPC) snapshot(ctx context.Context, threadID string) (core.S
 	if err != nil {
 		return core.SharedLiveSnapshot{}, err
 	}
-	if len(turns) > 0 && turns[0].Status == "inProgress" {
-		current, err := rpc.turns(ctx, threadID, "summary", 1)
-		if err != nil {
-			return core.SharedLiveSnapshot{}, err
-		}
-		if len(current) == 1 && current[0].ID == turns[0].ID {
-			turns[0] = current[0]
-		}
-	}
 	queue, err := rpc.queue(ctx, threadID)
 	if err != nil {
 		return core.SharedLiveSnapshot{}, err
 	}
+	capture := rpc.capture
+	if capture != nil && len(turns) > 0 && turns[0].Status == "inProgress" && capture.historyTurn != turns[0].ID {
+		// The turn summary omits tools and commentary. Read the recent items
+		// once when joining a turn and track subsequent activity via events.
+		current := turns[0].ID
+		items, _, err := rpc.liveItemsPage(ctx, threadID, current, "")
+		if err != nil {
+			slog.Debug("read initial Codex turn activity", "error", err)
+		}
+		slices.Reverse(items)
+		capture.historyTurn, capture.history = current, items
+	}
 	status := core.SharedLiveSnapshot{Status: thread.Status.Type, WaitingFor: thread.Status.Flags, Pending: len(queue)}
 	for i, turn := range turns {
-		var observed []liveItem
-		if rpc.capture != nil && rpc.capture.turnID == turn.ID {
-			observed = rpc.capture.items
+		var stored, observed []liveItem
+		if capture != nil {
+			if capture.historyTurn == turn.ID {
+				stored = capture.history
+			}
+			if capture.turnID == turn.ID {
+				observed = capture.items
+			}
 		}
 		// An unloaded server reconstructs the latest turn from disk and reports
 		// an unfinished turn as interrupted, even while its owner is running it.
@@ -336,7 +342,7 @@ func (rpc *liveDaemonRPC) snapshot(ctx context.Context, threadID string) (core.S
 			turn.Status = "unverified"
 		}
 		status.RecentTurns = append(status.RecentTurns, core.SharedLiveTurn{
-			ID: turn.ID, Status: turn.Status, Progress: summarizeLiveItems(turn.Items, observed),
+			ID: turn.ID, Status: turn.Status, Progress: summarizeLiveItems(stored, observed),
 		})
 	}
 	return status, nil
@@ -372,6 +378,8 @@ func (a *Agent) WatchSharedLive(ctx context.Context, threadID string, update fun
 					return err
 				}
 				subscribed = true
+				// Include any items persisted before the subscription arrived.
+				rpc.capture.historyTurn = ""
 			} else if snapshot.Status == "notLoaded" {
 				subscribed = false
 			}
@@ -683,44 +691,4 @@ func (rpc *liveDaemonRPC) setPreferences(ctx context.Context, threadID string, s
 		}
 	}
 	return rpc.call(ctx, "thread/settings/update", params, nil)
-}
-
-func (a *Agent) SharedLiveReply(ctx context.Context, threadID, turnID string) (text string, err error) {
-	err = a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
-		cursor, legacy := "", ""
-		for {
-			var page struct {
-				Data []struct {
-					Item liveItem `json:"item"`
-				} `json:"data"`
-				Next string `json:"nextCursor"`
-			}
-			params := map[string]any{"threadId": threadID, "turnId": turnID, "sortDirection": "desc", "limit": 30}
-			if cursor != "" {
-				params["cursor"] = cursor
-			}
-			if err := rpc.call(ctx, "thread/items/list", params, &page); err != nil {
-				return err
-			}
-			for _, row := range page.Data {
-				item := row.Item
-				if item.Type != "agentMessage" || strings.TrimSpace(item.Text) == "" {
-					continue
-				}
-				if item.Phase == "final_answer" {
-					text = item.Text
-					return nil
-				}
-				if item.Phase == "" && legacy == "" {
-					legacy = item.Text
-				}
-			}
-			if page.Next == "" || page.Next == cursor {
-				text = legacy
-				return nil
-			}
-			cursor = page.Next
-		}
-	})
-	return
 }

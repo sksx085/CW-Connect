@@ -1,6 +1,8 @@
 package core
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -9,22 +11,58 @@ func TestSharedLiveFeedbackCoalescesUpdatesAndRemindsDuringSilence(t *testing.T)
 	start := time.Unix(1000, 0)
 	var feedback sharedLiveFeedback
 	turn := SharedLiveTurn{ID: "running", Status: "inProgress"}
-	check := func(delay time.Duration, want MsgKey) {
+	check := func(delay, interval time.Duration, want bool) {
 		t.Helper()
-		if got := feedback.next(start.Add(delay), turn); got != want {
-			t.Fatalf("At %s got %q, want %q", delay, got, want)
+		if got := feedback.due(start.Add(delay), turn, interval); got != want {
+			t.Fatalf("At %s with interval %s, due = %v, want %v", delay, interval, got, want)
 		}
 	}
-	check(0, "")
-	check(sharedLiveQuietInterval-time.Second, "")
-	check(sharedLiveQuietInterval, MsgSharedLiveStillWorking)
-	turn.Progress = SharedLiveProgress{Note: "Checked the workspace."}
-	check(sharedLiveQuietInterval+10*time.Second, "")
-	turn.Progress = SharedLiveProgress{Note: "Ran the test suite.", Commands: 1}
-	check(sharedLiveQuietInterval+sharedLiveProgressInterval, MsgSharedLiveProgress)
-	check(sharedLiveQuietInterval+2*sharedLiveProgressInterval, "")
-	check(2*sharedLiveQuietInterval+sharedLiveProgressInterval, MsgSharedLiveStillWorking)
+	every := defaultSharedProgressInterval
+	check(0, every, false)
+	check(every-time.Second, every, false)
+	check(every, every, true)
+	check(2*every-time.Second, every, false)
+	check(2*every, every, true)
+	check(4*every, 0, false)
+	check(4*every, 3*every, false)
+	check(5*every, 3*every, true)
 	turn.ID = "next"
-	check(3*sharedLiveQuietInterval, "")
-	check(3*sharedLiveQuietInterval+sharedLiveProgressInterval, MsgSharedLiveProgress)
+	check(6*every, every, false)
+	check(7*every, every, true)
+}
+
+func TestSharedLiveProgressDeltaKeepsOnlyNewCalls(t *testing.T) {
+	reported := SharedLiveProgress{Commands: 4, Searches: 1, ExternalTools: 3, Note: "Checked files."}
+	current := SharedLiveProgress{Commands: 6, Searches: 2, Edits: 1, ExternalTools: 1, Note: "Checked files."}
+	if got, want := current.since(reported), (SharedLiveProgress{Commands: 2, Searches: 1, Edits: 1}); got != want {
+		t.Fatalf("new activity = %+v, want %+v", got, want)
+	}
+	if got := reported.merge(current); got.ExternalTools != 3 {
+		t.Fatalf("incomplete snapshots should preserve reported calls, got %+v", got)
+	}
+}
+
+func TestSharedLiveProgressHintIsSentOnce(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "sessions.json")
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("test", &cujAgent{}, []Platform{p}, store, LangChinese)
+	t.Cleanup(func() { _ = e.Stop() })
+	w := &sharedLiveWatch{key: sharedLiveWatchKey{peer: "test:owner"}, platform: p}
+	for _, progress := range []SharedLiveProgress{
+		{Commands: 2, ExternalTools: 1, Note: "正在核对结果。"}, {},
+	} {
+		_, hint := e.sharedProgressSettings(w.key.peer)
+		if !e.reportSharedLiveProgress(w, "ctx", "测试", progress, hint) {
+			t.Fatal("failed to send progress")
+		}
+	}
+	got := p.getSent()
+	if len(got) != 2 || !strings.Contains(got[0], "运行 2 项命令，调用其他工具 1 次，正在核对结果") ||
+		!strings.Contains(got[1], "Codex 仍在处理这一轮。") || strings.Count(strings.Join(got, "\n"), "/progress 60") != 1 {
+		t.Fatalf("unexpected progress messages: %q", got)
+	}
+	reloaded := NewSessionManager(store)
+	if meta := reloaded.GetUserMeta(w.key.peer); meta == nil || !meta.SharedProgressHintShown {
+		t.Fatal("progress hint state was not saved")
+	}
 }

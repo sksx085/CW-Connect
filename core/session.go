@@ -391,10 +391,12 @@ func (s *Session) GetHistory(n int) []HistoryEntry {
 	return out
 }
 
-// UserMeta stores human-readable display info for a session key.
+// UserMeta stores display info and preferences for a session key.
 type UserMeta struct {
-	UserName string `json:"user_name,omitempty"`
-	ChatName string `json:"chat_name,omitempty"`
+	UserName                string `json:"user_name,omitempty"`
+	ChatName                string `json:"chat_name,omitempty"`
+	SharedProgressSeconds   int    `json:"shared_progress_seconds,omitempty"` // zero uses the default, negative turns off periodic reminders
+	SharedProgressHintShown bool   `json:"shared_progress_hint_shown,omitempty"`
 }
 
 // snapshotVersion tracks the schema version so we can detect data saved by
