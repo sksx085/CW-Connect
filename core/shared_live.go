@@ -6,8 +6,10 @@ import (
 )
 
 var ErrSharedLiveNoActiveTurn = errors.New("no active Codex turn")
+var ErrSharedLiveOtherWriter = errors.New("another App Server owns the Codex thread")
+var ErrSharedLiveTurnUnavailable = errors.New("current Codex turn unavailable on this App Server")
 
-// SharedLiveChatAgent uses the daemon that owns the desktop turn.
+// SharedLiveChatAgent accesses the Codex thread and its native queue.
 type SharedLiveChatAgent interface {
 	SharedLiveEnabled() bool
 	ReadSharedLive(context.Context, string) (SharedLiveSnapshot, error)
@@ -43,6 +45,7 @@ type SharedLiveInput struct {
 }
 
 type SharedLiveSubmission struct {
-	ThreadID string
-	Position int // one-based while queued, zero if dispatched, -1 if not known
+	ThreadID    string
+	Position    int // one-based while queued, zero if dispatched, -1 if not known
+	OtherWriter bool
 }

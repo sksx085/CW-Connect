@@ -34,6 +34,10 @@ func (a *Agent) ListSkills(ctx context.Context) ([]*core.Skill, error) {
 	if err != nil {
 		return nil, fmt.Errorf("codex: skills work directory: %w", err)
 	}
+	absDir, err = filepath.EvalSymlinks(absDir)
+	if err != nil {
+		return nil, fmt.Errorf("codex: skills work directory: %w", err)
+	}
 	cmd := exec.CommandContext(ctx, bin, append(args, "app-server")...)
 	cmd.Dir = absDir
 	cmd.Env = core.MergeEnv(os.Environ(), env)

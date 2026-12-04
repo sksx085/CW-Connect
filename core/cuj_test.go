@@ -241,6 +241,7 @@ type sharedLiveJourneyAgent struct {
 	snapshots   map[string]SharedLiveSnapshot
 	updates     map[string]chan SharedLiveSnapshot
 	submissions []SharedLiveInput
+	otherWriter bool
 }
 
 func (*sharedLiveJourneyAgent) SharedLiveEnabled() bool { return true }
@@ -271,8 +272,11 @@ func (a *sharedLiveJourneyAgent) WatchSharedLive(ctx context.Context, thread str
 func (a *sharedLiveJourneyAgent) SubmitSharedLive(_ context.Context, thread string, _ SharedChatSettings, input SharedLiveInput) (SharedLiveSubmission, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.otherWriter && input.Insert {
+		return SharedLiveSubmission{}, ErrSharedLiveTurnUnavailable
+	}
 	a.submissions = append(a.submissions, input)
-	return SharedLiveSubmission{ThreadID: thread, Position: 1}, nil
+	return SharedLiveSubmission{ThreadID: thread, Position: 1, OtherWriter: a.otherWriter}, nil
 }
 
 func (*sharedLiveJourneyAgent) SetSharedLivePreferences(context.Context, string, SharedChatSettings, bool, bool) error {
@@ -284,6 +288,11 @@ func (*sharedLiveJourneyAgent) SharedLiveReply(_ context.Context, _, turn string
 }
 
 func TestCUJ_B13_SharedLiveQueueAndInsertFollowTheOriginalTurn(t *testing.T) {
+	t.Run("SameAppServer", testSharedLivePrimary)
+	t.Run("DifferentAppServer", testSharedLiveOtherWriter)
+}
+
+func testSharedLivePrimary(t *testing.T) {
 	dir := t.TempDir()
 	agent := &sharedLiveJourneyAgent{
 		sharedJourneyAgent: &sharedJourneyAgent{dir: dir, chats: []SharedChat{
@@ -347,6 +356,50 @@ func TestCUJ_B13_SharedLiveQueueAndInsertFollowTheOriginalTurn(t *testing.T) {
 	await("「Desktop topic」 Completed\n\nFinal reply for queued-turn")
 	if count := strings.Count(strings.Join(p.getSent(), "\n"), "Final reply for desktop-turn"); count != 1 {
 		t.Fatalf("The desktop completion was delivered %d times", count)
+	}
+}
+
+func testSharedLiveOtherWriter(t *testing.T) {
+	const threadID = "desktop-thread"
+	dir := t.TempDir()
+	agent := &sharedLiveJourneyAgent{
+		sharedJourneyAgent: &sharedJourneyAgent{dir: dir, chats: []SharedChat{
+			{ID: threadID, Title: "Desktop topic", WorkDir: dir},
+		}},
+		otherWriter: true,
+		snapshots: map[string]SharedLiveSnapshot{
+			threadID: {Status: "notLoaded", RecentTurns: []SharedLiveTurn{{ID: "desktop-turn", Status: "unverified"}}},
+		},
+		updates: map[string]chan SharedLiveSnapshot{threadID: make(chan SharedLiveSnapshot, 2)},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(content string) {
+		e.ReceiveMessage(p, &Message{SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", Content: content, ReplyCtx: "ctx"})
+	}
+	env := &cujEnv{t: t, engine: e, plat: &p.stubPlatformEngine}
+	send("/switch_chat recent")
+	send("1")
+	env.waitFor("honest desktop status", 2*time.Second, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "Live turn status unavailable · 0 queued")
+	})
+	send("continue in the desktop chat")
+	env.waitFor("confirmed native queue", 2*time.Second, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "Queued · position 1\nThis chat uses its current Codex settings.")
+	})
+	send("插入：an immediate supplement")
+	env.waitFor("accurate insertion limit", 2*time.Second, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "The current turn is unavailable here.")
+	})
+	agent.updates[threadID] <- SharedLiveSnapshot{Status: "notLoaded", RecentTurns: []SharedLiveTurn{
+		{ID: "queued-turn", Status: "completed"}, {ID: "desktop-turn", Status: "completed"},
+	}}
+	env.waitFor("completion from the original history", 2*time.Second, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "「Desktop topic」 Completed\n\nFinal reply for queued-turn")
+	})
+	if sent := strings.Join(p.getSent(), "\n"); strings.Contains(sent, "Interrupted") || strings.Contains(sent, "did not confirm") {
+		t.Fatalf("Incorrect status or acknowledgement: %s", sent)
 	}
 }
 

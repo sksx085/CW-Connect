@@ -19,6 +19,8 @@
 
 实时会话通过对应机器的 Codex daemon 读取状态和操作原会话。微信收到的是整理后的进展和正式回复。 [Codex App Server](https://learn.chatgpt.com/docs/app-server)
 
+桌面和微信接入同一个 App Server 时，可以读取实时状态、使用「插入：」补充当前轮，并切换模型和推理档位。如果桌面启动了独立的 App Server，普通消息仍会进入原会话的 Codex 队列，沿用桌面的当前设置。正在运行的桌面轮次结束后可以接着处理队列。桌面已经空闲时，可在桌面打开该会话并启动队列。
+
 ## 安装与绑定微信
 
 从 [GitHub Releases](https://github.com/sksx085/CW-Connect/releases) 下载 macOS Apple Silicon 的主程序。其他平台可用 Go 1.25 或更新版本构建。

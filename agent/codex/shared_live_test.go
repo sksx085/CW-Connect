@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,7 +33,13 @@ func liveTestRPC(t *testing.T, serve func(string, json.RawMessage) any) *liveDae
 			if err := ws.ReadJSON(&request); err != nil {
 				return
 			}
-			response := map[string]any{"id": request.ID, "result": serve(request.Method, request.Params)}
+			response := map[string]any{"id": request.ID}
+			switch result := serve(request.Method, request.Params).(type) {
+			case *liveDaemonError:
+				response["error"] = map[string]any{"code": result.Code, "message": result.Message}
+			default:
+				response["result"] = result
+			}
 			if err := ws.WriteJSON(response); err != nil {
 				return
 			}
@@ -82,8 +89,111 @@ func TestLiveSnapshotOnlyIncludesPublicProgressAndQueueState(t *testing.T) {
 	}
 }
 
+func TestSharedLiveQueueKeepsTheOriginalThread(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		resumeError string
+		otherWriter bool
+		wantError   bool
+		wantCalls   []string
+	}{
+		{
+			name:      "cold thread resumes and applies preferences",
+			wantCalls: []string{"thread/read", "thread/resume", "thread/settings/update", "thread/queue/add", "thread/queue/list"},
+		},
+		{
+			name:        "another writer can consume the original queue",
+			resumeError: "thread-store conflict: thread fixture already has an active writer",
+			otherWriter: true,
+			wantCalls:   []string{"thread/read", "thread/resume", "thread/queue/add", "thread/queue/list"},
+		},
+		{
+			name:        "other resume errors do not enqueue",
+			resumeError: "cannot resume this thread",
+			wantError:   true,
+			wantCalls:   []string{"thread/read", "thread/resume"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := make(chan string, len(tt.wantCalls)+2)
+			rpc := liveTestRPC(t, func(method string, params json.RawMessage) any {
+				calls <- method
+				if !strings.Contains(string(params), `"threadId":"shared"`) {
+					t.Errorf("Method %s changed thread ID: %s", method, params)
+				}
+				switch method {
+				case "thread/read":
+					return json.RawMessage(`{"thread":{"id":"shared","cwd":"/workspace","status":{"type":"notLoaded"}}}`)
+				case "thread/resume":
+					if tt.resumeError != "" {
+						return &liveDaemonError{Code: -32600, Message: tt.resumeError}
+					}
+					return json.RawMessage(`{"thread":{"id":"shared","cwd":"/workspace","status":{"type":"idle"}}}`)
+				case "thread/settings/update":
+					if !strings.Contains(string(params), `"effort":"high"`) {
+						t.Errorf("Missing selected reasoning effort: %s", params)
+					}
+					return json.RawMessage(`{}`)
+				case "thread/queue/add":
+					if !strings.Contains(string(params), `"clientUserMessageId":"wechat-1"`) ||
+						!strings.Contains(string(params), `"text":"continue here"`) {
+						t.Errorf("Queue did not get the original input: %s", params)
+					}
+					return json.RawMessage(`{"queuedSubmission":{"id":"queued","clientUserMessageId":"wechat-1"}}`)
+				case "thread/queue/list":
+					return json.RawMessage(`{"data":[{"id":"queued","clientUserMessageId":"wechat-1"}]}`)
+				default:
+					t.Errorf("Unexpected daemon method: %s", method)
+					return nil
+				}
+			})
+			a := &Agent{}
+			result, err := a.queueSharedLive(context.Background(), rpc, "shared",
+				core.SharedChatSettings{ReasoningEffort: "high"},
+				core.SharedLiveInput{ID: "wechat-1", Text: "continue here"})
+			if (err != nil) != tt.wantError {
+				t.Fatalf("queueSharedLive error = %v", err)
+			}
+			if !tt.wantError && (result.ThreadID != "shared" || result.Position != 1 || result.OtherWriter != tt.otherWriter) {
+				t.Fatalf("Unexpected acknowledgement: %+v", result)
+			}
+			var gotCalls []string
+			for len(calls) > 0 {
+				gotCalls = append(gotCalls, <-calls)
+			}
+			if !slices.Equal(gotCalls, tt.wantCalls) {
+				t.Fatalf("RPC order = %v, want %v", gotCalls, tt.wantCalls)
+			}
+		})
+	}
+}
+
+func TestUnloadedSnapshotDoesNotMisreportAnUnfinishedDesktopTurn(t *testing.T) {
+	rpc := liveTestRPC(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case "thread/read":
+			return json.RawMessage(`{"thread":{"id":"shared","status":{"type":"notLoaded"}}}`)
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[{"id":"running-elsewhere","status":"interrupted","startedAt":10,"completedAt":null},
+				{"id":"really-interrupted","status":"interrupted","startedAt":1,"completedAt":8}]}`)
+		case "thread/queue/list":
+			return json.RawMessage(`{"data":[]}`)
+		default:
+			t.Errorf("Unexpected daemon method: %s", method)
+			return nil
+		}
+	})
+	snapshot, err := rpc.snapshot(context.Background(), "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.RecentTurns) != 2 || snapshot.RecentTurns[0].Status != "unverified" || snapshot.RecentTurns[1].Status != "interrupted" {
+		t.Fatalf("Unexpected turns: %+v", snapshot.RecentTurns)
+	}
+}
+
 func TestLiveInsertTargetsOnlyTheCurrentNativeTurn(t *testing.T) {
-	for _, status := range []string{"active", "idle"} {
+	for status, wantErr := range map[string]error{"active": nil, "idle": core.ErrSharedLiveNoActiveTurn, "notLoaded": core.ErrSharedLiveTurnUnavailable} {
 		t.Run(status, func(t *testing.T) {
 			rpc := liveTestRPC(t, func(method string, params json.RawMessage) any {
 				switch method {
@@ -104,8 +214,8 @@ func TestLiveInsertTargetsOnlyTheCurrentNativeTurn(t *testing.T) {
 				}
 			})
 			err := rpc.insert(context.Background(), "same-thread", core.SharedLiveInput{ID: "client", Text: "supplement", Insert: true})
-			if (status == "active" && err != nil) || (status == "idle" && !errors.Is(err, core.ErrSharedLiveNoActiveTurn)) {
-				t.Fatalf("Unexpected insertion result: %v", err)
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("Insertion error = %v, want %v", err, wantErr)
 			}
 		})
 	}

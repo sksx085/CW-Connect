@@ -4,18 +4,36 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
 
-// Exercises real Cursor CLI "agent acp" when installed (~/.local/bin/agent).
-// Requires prior `agent login` (or CURSOR_API_KEY / CURSOR_AUTH_TOKEN). Skips if binary missing.
 func TestCursorCLI_ACPHandshake(t *testing.T) {
+	init := initializeResult(false, false, false)
+	init["authMethods"] = []any{map[string]string{"id": "cursor_login", "name": "Cursor Login"}}
+	tr, srv, cancel := startACPScriptedServer(t, []any{init, struct{}{}, map[string]string{"sessionId": "cursor-test"}})
+	defer cancel()
+	s := newHandshakeTestSession(tr)
+	if err := s.handshake("", "cursor_login"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"initialize", "authenticate", "session/new"}; !slices.Equal(srv.called(), want) {
+		t.Fatalf("handshake methods = %v, want %v", srv.called(), want)
+	}
+	if id := s.CurrentSessionID(); id != "cursor-test" {
+		t.Fatalf("session ID = %q", id)
+	}
+}
+
+// The real CLI needs an authenticated local Cursor installation.
+// Run with CC_CONNECT_RUN_CURSOR_INTEGRATION=1 go test ./agent/acp -run '^TestCursorCLI_ACPHandshakeLive$'.
+func TestCursorCLI_ACPHandshakeLive(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short mode")
 	}
-	if os.Getenv("CI") != "" {
-		t.Skip("skipping real Cursor CLI ACP handshake in CI (requires local agent and login)")
+	if os.Getenv("CC_CONNECT_RUN_CURSOR_INTEGRATION") != "1" {
+		t.Skip("set CC_CONNECT_RUN_CURSOR_INTEGRATION=1 to test an authenticated local Cursor CLI")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

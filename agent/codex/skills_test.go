@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -83,8 +84,19 @@ func TestListSkills_ExcludesClaudeDisabledAndCachedSkills(t *testing.T) {
 	write(filepath.Join(codexHome, "superpowers", "skills"), "unlinked-superpower")
 	write(filepath.Join(codexHome, "plugins", "cache", "market", "unused", "v0", "skills"), "cached-only")
 
+	alias := filepath.Join(tmp, "workspace-link")
+	if err := os.Symlink(workDir, alias); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Fatalf("workspace symlink: %v", err)
+		}
+		alias = workDir
+	}
+	resolvedDir, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	response := map[string]any{"data": []any{map[string]any{
-		"cwd": workDir, "errors": []any{}, "skills": []any{
+		"cwd": resolvedDir, "errors": []any{}, "skills": []any{
 			map[string]any{"name": "onboarding", "path": project, "enabled": true, "description": "Project skill"},
 			map[string]any{"name": "system", "path": system, "enabled": true},
 			map[string]any{"name": "plugin:enabled", "path": plugin, "enabled": true},
@@ -99,7 +111,7 @@ func TestListSkills_ExcludesClaudeDisabledAndCachedSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &Agent{cmd: bin, cliExtraArgs: []string{"-test.run=^TestSkillsMetadataProcess$", "--"}, workDir: workDir, codexHome: codexHome,
+	a := &Agent{cmd: bin, cliExtraArgs: []string{"-test.run=^TestSkillsMetadataProcess$", "--"}, workDir: alias, codexHome: codexHome,
 		configEnv: []string{"CC_SKILLS_HELPER=1", "CC_EXPECT_CODEX_HOME=" + codexHome, "CC_SKILLS_RESPONSE=" + string(data)}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

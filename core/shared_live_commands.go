@@ -112,9 +112,12 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 		e.ensureSharedLiveWatch(p, msg, session, agent, &SharedLiveSnapshot{})
 	}
 	if err != nil {
-		if errors.Is(err, ErrSharedLiveNoActiveTurn) {
+		switch {
+		case errors.Is(err, ErrSharedLiveNoActiveTurn):
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveNoTurn))
-		} else {
+		case errors.Is(err, ErrSharedLiveTurnUnavailable):
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveTurnUnavailable))
+		default:
 			slog.Warn("shared Codex message acknowledgement failed", "error", err)
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveUnconfirmed))
 		}
@@ -124,16 +127,21 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 	runMessageAccepted(msg)
 	session.TouchUserActivity()
 	e.sessions.Save()
+	var reply string
 	switch {
 	case insert:
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveInserted))
+		reply = e.i18n.T(MsgSharedLiveInserted)
 	case submitted.Position > 0:
-		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSharedLiveQueued, submitted.Position))
+		reply = e.i18n.Tf(MsgSharedLiveQueued, submitted.Position)
 	case submitted.Position == 0:
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveSubmitted))
+		reply = e.i18n.T(MsgSharedLiveSubmitted)
 	default:
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveAccepted))
+		reply = e.i18n.T(MsgSharedLiveAccepted)
 	}
+	if submitted.OtherWriter {
+		reply += "\n" + e.i18n.T(MsgSharedLiveOtherWriterQueue)
+	}
+	e.reply(p, msg.ReplyCtx, reply)
 	return true
 }
 
@@ -168,6 +176,8 @@ func sharedLiveState(snapshot SharedLiveSnapshot) MsgKey {
 		return MsgSharedLiveUnavailable
 	case snapshot.Pending > 0:
 		return MsgSharedLivePending
+	case len(snapshot.RecentTurns) > 0 && snapshot.RecentTurns[0].Status == "unverified":
+		return MsgSharedLiveUnknownTurnStatus
 	case len(snapshot.RecentTurns) > 0 && snapshot.RecentTurns[0].Status != "inProgress":
 		if state := endedSharedLiveTurn(snapshot.RecentTurns[0].Status); state != "" {
 			return state

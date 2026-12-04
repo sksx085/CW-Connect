@@ -238,12 +238,15 @@ const (
 	MsgSharedLiveFailed             MsgKey = "shared_live_failed"
 	MsgSharedLiveInterrupted        MsgKey = "shared_live_interrupted"
 	MsgSharedLiveUnavailable        MsgKey = "shared_live_unavailable"
+	MsgSharedLiveUnknownTurnStatus  MsgKey = "shared_live_unknown_turn_status"
 	MsgSharedLiveNotice             MsgKey = "shared_live_notice"
 	MsgSharedLiveQueued             MsgKey = "shared_live_queued"
 	MsgSharedLiveSubmitted          MsgKey = "shared_live_submitted"
 	MsgSharedLiveAccepted           MsgKey = "shared_live_accepted"
+	MsgSharedLiveOtherWriterQueue   MsgKey = "shared_live_other_writer_queue"
 	MsgSharedLiveInserted           MsgKey = "shared_live_inserted"
 	MsgSharedLiveNoTurn             MsgKey = "shared_live_no_turn"
+	MsgSharedLiveTurnUnavailable    MsgKey = "shared_live_turn_unavailable"
 	MsgSharedLiveInsertUsage        MsgKey = "shared_live_insert_usage"
 	MsgSharedLiveUnconfirmed        MsgKey = "shared_live_unconfirmed"
 	MsgSharedLivePreferenceFailed   MsgKey = "shared_live_preference_failed"
@@ -865,6 +868,10 @@ var messages = map[MsgKey]map[Language]string{
 	MsgSharedLivePending: {
 		LangEnglish: "Queued", LangChinese: "等待处理", LangTraditionalChinese: "等待處理", LangJapanese: "順番待ち", LangSpanish: "En cola",
 	},
+	MsgSharedLiveUnknownTurnStatus: {
+		LangEnglish: "Live turn status unavailable", LangChinese: "暂时无法确认桌面处理状态", LangTraditionalChinese: "暫時無法確認桌面處理狀態",
+		LangJapanese: "現在の処理状況を確認できません", LangSpanish: "Estado del turno en curso no disponible",
+	},
 	MsgSharedLiveWaitingApproval: {
 		LangEnglish: "Waiting for approval in Codex", LangChinese: "等待在 Codex 中确认", LangTraditionalChinese: "等待在 Codex 中確認",
 		LangJapanese: "Codex での承認待ち", LangSpanish: "Esperando aprobación en Codex",
@@ -903,6 +910,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "Codex 已收到訊息，可傳送 /status 查看佇列。", LangJapanese: "Codex が受け付けました。/status で待機列を確認できます。",
 		LangSpanish: "Codex recibió el mensaje. Consulta la cola con /status.",
 	},
+	MsgSharedLiveOtherWriterQueue: {
+		LangEnglish:            "This chat uses its current Codex settings. If the desktop chat is idle, start the queue there.",
+		LangChinese:            "这条消息沿用会话当前的 Codex 设置。如果桌面会话空闲，可在桌面启动队列。",
+		LangTraditionalChinese: "這則訊息沿用會話目前的 Codex 設定。如果桌面會話閒置，可在桌面啟動佇列。",
+		LangJapanese:           "現在の Codex 設定が使われます。デスクトップでこの会話が待機中の場合は、そちらで待機列を開始してください。",
+		LangSpanish:            "Se usará la configuración actual de Codex. Si el chat está inactivo, inicia la cola en el escritorio.",
+	},
 	MsgSharedLiveInserted: {
 		LangEnglish: "Added to the current turn.", LangChinese: "已补给正在处理的这一轮。", LangTraditionalChinese: "已補給正在處理的這一輪。",
 		LangJapanese: "進行中のターンに追記しました。", LangSpanish: "Añadido al turno actual.",
@@ -911,6 +925,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangEnglish: "There is no active turn to add this to. Send plain text to start a turn.", LangChinese: "当前没有可插入的运行轮次。直接发正文即可开启新一轮。",
 		LangTraditionalChinese: "目前沒有可插入的執行輪次。直接傳送正文即可開啟新一輪。", LangJapanese: "追記できる進行中のターンがありません。本文を送ると新しいターンが始まります。",
 		LangSpanish: "No hay un turno activo. Envía el texto para empezar un turno.",
+	},
+	MsgSharedLiveTurnUnavailable: {
+		LangEnglish:            "The current turn is unavailable here. Add to it in Codex or send plain text to queue a message.",
+		LangChinese:            "这条连接读不到当前轮次。可在桌面补充，或发普通消息排队。",
+		LangTraditionalChinese: "這條連線讀不到目前輪次。可在桌面補充，或傳送一般訊息排隊。",
+		LangJapanese:           "現在のターンを取得できません。Codex で追記するか、本文を送って待機列に追加してください。",
+		LangSpanish:            "El turno actual no está disponible aquí. Añade el texto en Codex o envíalo sin prefijo para ponerlo en cola.",
 	},
 	MsgSharedLiveInsertUsage: {
 		LangEnglish: "Add the message text after 插入：.", LangChinese: "请在「插入：」后面加上要补充的内容。", LangTraditionalChinese: "請在「插入：」後面加上要補充的內容。",

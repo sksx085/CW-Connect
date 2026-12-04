@@ -180,9 +180,11 @@ type liveItem struct {
 }
 
 type liveTurn struct {
-	ID     string     `json:"id"`
-	Status string     `json:"status"`
-	Items  []liveItem `json:"items"`
+	ID          string     `json:"id"`
+	Status      string     `json:"status"`
+	StartedAt   *int64     `json:"startedAt"`
+	CompletedAt *int64     `json:"completedAt"`
+	Items       []liveItem `json:"items"`
 }
 
 type liveProgressCapture struct {
@@ -314,10 +316,16 @@ func (rpc *liveDaemonRPC) snapshot(ctx context.Context, threadID string) (core.S
 		return core.SharedLiveSnapshot{}, err
 	}
 	status := core.SharedLiveSnapshot{Status: thread.Status.Type, WaitingFor: thread.Status.Flags, Pending: len(queue)}
-	for _, turn := range turns {
+	for i, turn := range turns {
 		var observed []liveItem
 		if rpc.capture != nil && rpc.capture.turnID == turn.ID {
 			observed = rpc.capture.items
+		}
+		// An unloaded server reconstructs the latest turn from disk and reports
+		// an unfinished turn as interrupted, even while its owner is running it.
+		if i == 0 && thread.Status.Type == "notLoaded" && turn.Status == "interrupted" &&
+			turn.StartedAt != nil && turn.CompletedAt == nil {
+			turn.Status = "unverified"
 		}
 		status.RecentTurns = append(status.RecentTurns, core.SharedLiveTurn{
 			ID: turn.ID, Status: turn.Status, Progress: summarizeLiveItems(turn.Items, observed),
@@ -380,39 +388,50 @@ func (a *Agent) SubmitSharedLive(ctx context.Context, threadID string, settings 
 		if input.Insert {
 			return rpc.insert(ctx, result.ThreadID, input)
 		}
-		thread, err := a.loadSharedLiveThread(ctx, rpc, result.ThreadID, settings)
-		if err != nil {
-			return err
-		}
-		result.ThreadID = thread.ID
-		params, err := liveInputParams(thread, input)
-		if err != nil {
-			return err
-		}
-		if err := rpc.setPreferences(ctx, thread.ID, settings, settings.Model != "", settings.ReasoningEffort != ""); err != nil {
-			return err
-		}
-		var queued struct {
-			Submission liveQueuedSubmission `json:"queuedSubmission"`
-		}
-		if err := rpc.call(ctx, "thread/queue/add", params, &queued); err != nil {
-			return err
-		}
-		if queued.Submission.ID == "" || queued.Submission.ClientID != input.ID {
-			return fmt.Errorf("Codex daemon did not confirm the queued message")
-		}
-		if list, err := rpc.queue(ctx, thread.ID); err == nil {
-			result.Position = 0
-			for i, item := range list {
-				if item.ID == queued.Submission.ID {
-					result.Position = i + 1
-					break
-				}
-			}
-		}
-		return nil
+		result, err = a.queueSharedLive(ctx, rpc, threadID, settings, input)
+		return err
 	})
 	return
+}
+
+func (a *Agent) queueSharedLive(ctx context.Context, rpc *liveDaemonRPC, threadID string, settings core.SharedChatSettings, input core.SharedLiveInput) (core.SharedLiveSubmission, error) {
+	result := core.SharedLiveSubmission{ThreadID: threadID, Position: -1}
+	thread, err := a.loadSharedLiveThread(ctx, rpc, threadID, settings)
+	if err != nil && !errors.Is(err, core.ErrSharedLiveOtherWriter) {
+		return result, err
+	}
+	result.OtherWriter = errors.Is(err, core.ErrSharedLiveOtherWriter)
+	result.ThreadID = thread.ID
+	params, err := liveInputParams(thread, input)
+	if err != nil {
+		return result, err
+	}
+	// The native queue is shared across App Servers on the same store. Only
+	// the server that loaded the thread can change its runtime settings.
+	if !result.OtherWriter {
+		if err := rpc.setPreferences(ctx, thread.ID, settings, settings.Model != "", settings.ReasoningEffort != ""); err != nil {
+			return result, err
+		}
+	}
+	var queued struct {
+		Submission liveQueuedSubmission `json:"queuedSubmission"`
+	}
+	if err := rpc.call(ctx, "thread/queue/add", params, &queued); err != nil {
+		return result, err
+	}
+	if queued.Submission.ID == "" || queued.Submission.ClientID != input.ID {
+		return result, fmt.Errorf("Codex daemon did not confirm the queued message")
+	}
+	if list, err := rpc.queue(ctx, thread.ID); err == nil {
+		result.Position = 0
+		for i, item := range list {
+			if item.ID == queued.Submission.ID {
+				result.Position = i + 1
+				break
+			}
+		}
+	}
+	return result, nil
 }
 
 func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, threadID string, settings core.SharedChatSettings) (liveThread, error) {
@@ -455,10 +474,18 @@ func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, th
 	// Loading a saved thread lets the daemon dispatch the durable queue.
 	// Preserve its original workdir, provider and permission settings.
 	loaded, err := rpc.thread(ctx, "thread/resume", map[string]any{"threadId": threadID, "excludeTurns": true})
-	if err == nil && thread.Cwd != "" && !sameCodexPath(thread.Cwd, loaded.Cwd) {
-		err = fmt.Errorf("Codex daemon resumed in a different workspace")
+	if err != nil {
+		var daemonErr *liveDaemonError
+		if errors.As(err, &daemonErr) && daemonErr.Code == -32600 &&
+			strings.Contains(strings.ToLower(daemonErr.Message), "already has an active writer") {
+			return thread, fmt.Errorf("%w: %w", core.ErrSharedLiveOtherWriter, err)
+		}
+		return liveThread{}, err
 	}
-	return loaded, err
+	if thread.Cwd != "" && !sameCodexPath(thread.Cwd, loaded.Cwd) {
+		return liveThread{}, fmt.Errorf("Codex daemon resumed in a different workspace")
+	}
+	return loaded, nil
 }
 
 func liveInputParams(thread liveThread, message core.SharedLiveInput) (map[string]any, error) {
@@ -484,6 +511,9 @@ func (rpc *liveDaemonRPC) insert(ctx context.Context, threadID string, input cor
 	thread, err := rpc.thread(ctx, "thread/read", map[string]any{"threadId": threadID})
 	if err != nil {
 		return err
+	}
+	if thread.Status.Type == "notLoaded" {
+		return core.ErrSharedLiveTurnUnavailable
 	}
 	if thread.Status.Type != "active" {
 		return core.ErrSharedLiveNoActiveTurn

@@ -83,9 +83,9 @@ const (
 
 func newScopedEngine(t *testing.T) (*Engine, *stubPlatformEngine, *scopedKeyPlatform, string) {
 	t.Helper()
-	baseDir := t.TempDir()
-	shared := normalizeWorkspacePath(filepath.Join(baseDir, "repo-shared"))
-	other := normalizeWorkspacePath(filepath.Join(baseDir, "repo-other"))
+	baseDir := normalizeWorkspacePath(t.TempDir())
+	shared := filepath.Join(baseDir, "repo-shared")
+	other := filepath.Join(baseDir, "repo-other")
 	for _, dir := range []string{shared, other} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
