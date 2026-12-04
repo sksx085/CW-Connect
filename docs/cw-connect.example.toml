@@ -1,0 +1,29 @@
+language = "zh"
+
+[[projects]]
+name = "cw-connect"
+
+[projects.agent]
+type = "codex"
+
+[projects.agent.options]
+work_dir = "/absolute/path/to/workspace"
+backend = "app_server"
+mode = "suggest"
+shared_chat_workflow = true
+shared_chat_live = true
+shared_chat_local_name = "本机 Mac"
+
+# 可选，添加一台已经登录 Codex 且配置好 SSH 的主机
+# [projects.agent.options.shared_chat_hosts.mac-mini]
+# label = "Mac mini"
+# ssh = "my-mac-mini"
+# codex_cmd = "/opt/homebrew/bin/codex"
+# ssh_config = "/absolute/path/to/ssh_config"
+
+[[projects.platforms]]
+type = "weixin"
+
+[projects.platforms.options]
+# 扫码绑定会写入 token。使用 --set-allow-from-empty 填入扫码账户。
+allow_from = ""

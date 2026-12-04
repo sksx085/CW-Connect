@@ -36,10 +36,14 @@ type Session struct {
 	// `/provider switch` (the agent_session_id survives on disk while the
 	// in-memory active provider does not). Empty means "no explicit choice
 	// — use whatever the agent's default is".
-	ActiveProvider string         `json:"active_provider,omitempty"`
-	History        []HistoryEntry `json:"history"`
-	CreatedAt      time.Time      `json:"created_at"`
-	UpdatedAt      time.Time      `json:"updated_at"`
+	ActiveProvider            string         `json:"active_provider,omitempty"`
+	SharedChatHost            string         `json:"shared_chat_host,omitempty"`
+	SharedChatDir             string         `json:"shared_chat_dir,omitempty"`
+	SharedChatModel           string         `json:"shared_chat_model,omitempty"`
+	SharedChatReasoningEffort string         `json:"shared_chat_reasoning_effort,omitempty"`
+	History                   []HistoryEntry `json:"history"`
+	CreatedAt                 time.Time      `json:"created_at"`
+	UpdatedAt                 time.Time      `json:"updated_at"`
 	// LastUserActivity records when a real user message was last received.
 	// Unlike UpdatedAt (bumped by every session.Unlock including heartbeats and
 	// unsolicited agent output), this field is only updated when the engine
@@ -222,6 +226,25 @@ func (s *Session) GetName() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.Name
+}
+
+func (s *Session) sharedChatSettings() SharedChatSettings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return SharedChatSettings{Host: s.SharedChatHost, WorkDir: s.SharedChatDir, Model: s.SharedChatModel, ReasoningEffort: s.SharedChatReasoningEffort}
+}
+
+func (s *Session) setSharedChatModel(model, effort string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.SharedChatModel = model
+	s.SharedChatReasoningEffort = effort
+}
+
+func (s *Session) setSharedChatReasoningEffort(effort string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.SharedChatReasoningEffort = effort
 }
 
 // TouchUserActivity records the current time as the last user-driven activity
@@ -505,6 +528,10 @@ func (sm *SessionManager) SwitchSession(userKey, target string) (*Session, error
 // it becomes the active session. Otherwise a new session is created so the
 // previous session's AgentSessionID is preserved in KnownAgentSessionIDs.
 func (sm *SessionManager) SwitchToAgentSession(userKey, agentSID, agentName, summary string) *Session {
+	return sm.switchToAgentSession(userKey, agentSID, agentName, summary, "", "")
+}
+
+func (sm *SessionManager) switchToAgentSession(userKey, agentSID, agentName, summary, sharedDir, sharedHost string) *Session {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
@@ -514,9 +541,12 @@ func (sm *SessionManager) SwitchToAgentSession(userKey, agentSID, agentName, sum
 			continue
 		}
 		s.mu.Lock()
-		aid := s.AgentSessionID
+		matched := s.AgentSessionID == agentSID && s.SharedChatHost == sharedHost
+		if matched && sharedDir != "" {
+			s.SharedChatDir = sharedDir
+		}
 		s.mu.Unlock()
-		if aid == agentSID {
+		if matched {
 			sm.activeSession[userKey] = s.ID
 			s.MarkExplicitlyActivated()
 			sm.saveLocked()
@@ -526,6 +556,19 @@ func (sm *SessionManager) SwitchToAgentSession(userKey, agentSID, agentName, sum
 
 	s := sm.createLocked(userKey, summary)
 	s.SetAgentInfo(agentSID, agentName, summary)
+	s.SharedChatDir = sharedDir
+	s.SharedChatHost = sharedHost
+	s.MarkExplicitlyActivated()
+	sm.saveLocked()
+	return s
+}
+
+func (sm *SessionManager) newSharedChat(userKey, name, dir, host string) *Session {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	s := sm.createLocked(userKey, name)
+	s.SharedChatDir = dir
+	s.SharedChatHost = host
 	s.MarkExplicitlyActivated()
 	sm.saveLocked()
 	return s
@@ -779,15 +822,19 @@ func (sm *SessionManager) saveLocked() {
 			s.AgentSessionID = ""
 		}
 		snapSessions[id] = &Session{
-			ID:                  s.ID,
-			Name:                s.Name,
-			AgentSessionID:      agentSID,
-			AgentType:           s.AgentType,
-			PastAgentSessionIDs: append([]string(nil), s.PastAgentSessionIDs...),
-			History:             append([]HistoryEntry(nil), s.History...),
-			CreatedAt:           s.CreatedAt,
-			UpdatedAt:           s.UpdatedAt,
-			LastUserActivity:    s.LastUserActivity,
+			ID:                        s.ID,
+			Name:                      s.Name,
+			AgentSessionID:            agentSID,
+			AgentType:                 s.AgentType,
+			PastAgentSessionIDs:       append([]string(nil), s.PastAgentSessionIDs...),
+			SharedChatHost:            s.SharedChatHost,
+			SharedChatDir:             s.SharedChatDir,
+			SharedChatModel:           s.SharedChatModel,
+			SharedChatReasoningEffort: s.SharedChatReasoningEffort,
+			History:                   append([]HistoryEntry(nil), s.History...),
+			CreatedAt:                 s.CreatedAt,
+			UpdatedAt:                 s.UpdatedAt,
+			LastUserActivity:          s.LastUserActivity,
 			// #1731: explicit-activation timestamp must survive a process
 			// restart; otherwise a /switch followed by a crash would lose the
 			// exemption and the next message after restart would be rotated.

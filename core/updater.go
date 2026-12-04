@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	githubReleasesAPI = "https://api.github.com/repos/chenhg5/cc-connect/releases"
-	giteeReleasesAPI  = "https://gitee.com/api/v5/repos/cg33/cc-connect/releases"
-	githubDownload    = "https://github.com/chenhg5/cc-connect/releases/download"
-	giteeDownload     = "https://gitee.com/cg33/cc-connect/releases/download"
+	ProductName       = "CW-Connect"
+	CommandName       = "cw-connect"
+	ReleaseRepository = "sksx085/CW-Connect"
+	githubReleasesAPI = "https://api.github.com/repos/" + ReleaseRepository + "/releases"
+	githubDownload    = "https://github.com/" + ReleaseRepository + "/releases/download"
 )
 
 type ReleaseInfo struct {
@@ -34,10 +35,9 @@ type ReleaseInfo struct {
 	CreatedAt  string `json:"created_at"`
 }
 
-// CheckForUpdate queries GitHub/Gitee for newer releases.
-// If preferGitee is true, tries Gitee first (faster in China); otherwise GitHub first.
-func CheckForUpdate(currentVersion string, preferGitee bool) (*ReleaseInfo, error) {
-	releases, err := fetchReleases(preferGitee)
+// CheckForUpdate checks the CW-Connect GitHub release feed.
+func CheckForUpdate(currentVersion string, _ bool) (*ReleaseInfo, error) {
+	releases, err := fetchReleasesFrom(githubReleasesAPI + "?per_page=20")
 	if err != nil {
 		return nil, err
 	}
@@ -70,39 +70,13 @@ func CheckForUpdate(currentVersion string, preferGitee bool) (*ReleaseInfo, erro
 	return best, nil
 }
 
-func fetchReleases(preferGitee bool) ([]ReleaseInfo, error) {
-	type source struct {
-		name string
-		url  string
-	}
-	sources := []source{
-		{"github", githubReleasesAPI + "?per_page=20"},
-		{"gitee", giteeReleasesAPI + "?per_page=20&direction=desc&sort=created"},
-	}
-	if preferGitee {
-		sources[0], sources[1] = sources[1], sources[0]
-	}
-
-	releases, err := fetchReleasesFrom(sources[0].url)
-	if err == nil && len(releases) > 0 {
-		return releases, nil
-	}
-	slog.Debug("updater: primary source failed, trying fallback", "primary", sources[0].name, "error", err)
-
-	releases, err = fetchReleasesFrom(sources[1].url)
-	if err != nil {
-		return nil, fmt.Errorf("check updates failed (both sources): %w", err)
-	}
-	return releases, nil
-}
-
 func fetchReleasesFrom(apiURL string) ([]ReleaseInfo, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
 	req, err := http.NewRequest("GET", apiURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "cc-connect-updater")
+	req.Header.Set("User-Agent", CommandName+"-updater")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := client.Do(req)
@@ -122,9 +96,8 @@ func fetchReleasesFrom(apiURL string) ([]ReleaseInfo, error) {
 	return releases, nil
 }
 
-// SelfUpdate downloads and installs the given release version.
-// If preferGitee is true, tries Gitee download first.
-func SelfUpdate(tag string, preferGitee bool) error {
+// SelfUpdate downloads and installs a CW-Connect release.
+func SelfUpdate(tag string, _ bool) error {
 	goos := runtime.GOOS
 	goarch := runtime.GOARCH
 
@@ -132,31 +105,15 @@ func SelfUpdate(tag string, preferGitee bool) error {
 	if goos == "windows" {
 		ext = ".zip"
 	}
-	filename := fmt.Sprintf("cc-connect-%s-%s-%s%s", tag, goos, goarch, ext)
-
-	giteeURL := fmt.Sprintf("%s/%s/%s", giteeDownload, tag, filename)
+	filename := fmt.Sprintf("%s-%s-%s-%s%s", CommandName, tag, goos, goarch, ext)
 	githubURL := fmt.Sprintf("%s/%s/%s", githubDownload, tag, filename)
-	urls := []string{githubURL, giteeURL}
-	if preferGitee {
-		urls = []string{giteeURL, githubURL}
-	}
-
-	var data []byte
-	var lastErr error
-	for _, u := range urls {
-		slog.Info("updater: downloading", "url", u)
-		data, lastErr = downloadFile(u)
-		if lastErr == nil {
-			break
-		}
-		slog.Debug("updater: download failed, trying next", "error", lastErr)
-	}
-	if lastErr != nil && data == nil {
-		return fmt.Errorf("download failed from all sources: %w", lastErr)
+	slog.Info("updater: downloading", "url", githubURL)
+	data, err := downloadFile(githubURL)
+	if err != nil {
+		return fmt.Errorf("download CW-Connect: %w", err)
 	}
 
 	var binary []byte
-	var err error
 	if goos == "windows" {
 		binary, err = extractBinaryFromZip(data)
 	} else {
@@ -183,7 +140,7 @@ func downloadFile(url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "cc-connect-updater")
+	req.Header.Set("User-Agent", CommandName+"-updater")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -215,12 +172,11 @@ func extractBinaryFromTarGz(data []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		name := filepath.Base(hdr.Name)
-		if strings.HasPrefix(name, "cc-connect") && hdr.Typeflag == tar.TypeReg {
+		if IsReleaseExecutable(hdr.Name) && hdr.Typeflag == tar.TypeReg {
 			return io.ReadAll(tr)
 		}
 	}
-	return nil, fmt.Errorf("cc-connect binary not found in archive")
+	return nil, fmt.Errorf("CW-Connect binary not found in archive")
 }
 
 func extractBinaryFromZip(data []byte) ([]byte, error) {
@@ -229,8 +185,7 @@ func extractBinaryFromZip(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	for _, f := range r.File {
-		name := filepath.Base(f.Name)
-		if strings.HasPrefix(name, "cc-connect") && !f.FileInfo().IsDir() {
+		if IsReleaseExecutable(f.Name) && !f.FileInfo().IsDir() {
 			rc, err := f.Open()
 			if err != nil {
 				return nil, err
@@ -239,7 +194,12 @@ func extractBinaryFromZip(data []byte) ([]byte, error) {
 			return io.ReadAll(rc)
 		}
 	}
-	return nil, fmt.Errorf("cc-connect binary not found in zip archive")
+	return nil, fmt.Errorf("CW-Connect binary not found in zip archive")
+}
+
+func IsReleaseExecutable(name string) bool {
+	base := filepath.Base(name)
+	return base == CommandName || base == CommandName+".exe"
 }
 
 func replaceBinary(newBinary []byte) error {

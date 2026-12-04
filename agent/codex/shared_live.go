@@ -1,0 +1,621 @@
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/chenhg5/cc-connect/core"
+	"github.com/gorilla/websocket"
+)
+
+const sharedLiveReadInterval = 4 * time.Second
+
+type liveDaemonRPC struct {
+	ws      *websocket.Conn
+	id      int
+	capture *liveProgressCapture
+}
+
+type liveDaemonError struct {
+	Method  string
+	Code    int
+	Message string
+}
+
+func (e *liveDaemonError) Error() string {
+	return fmt.Sprintf("Codex daemon %s returned RPC error %d", e.Method, e.Code)
+}
+
+func (rpc *liveDaemonRPC) call(ctx context.Context, method string, params any, result any) error {
+	deadline := time.Now().Add(10 * time.Second)
+	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+		deadline = end
+	}
+	_ = rpc.ws.SetReadDeadline(deadline)
+	_ = rpc.ws.SetWriteDeadline(deadline)
+	rpc.id++
+	if err := rpc.ws.WriteJSON(map[string]any{"id": rpc.id, "method": method, "params": params}); err != nil {
+		return fmt.Errorf("send %s to Codex daemon: %w", method, err)
+	}
+	for {
+		var envelope struct {
+			ID     int             `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_, frame, err := rpc.ws.ReadMessage()
+		if err != nil {
+			return fmt.Errorf("read %s from Codex daemon: %w", method, err)
+		}
+		if err := json.Unmarshal(frame, &envelope); err != nil {
+			continue
+		}
+		// Other clients' notifications and server requests are not replies.
+		if envelope.Method != "" {
+			if rpc.capture != nil {
+				rpc.capture.observe(envelope.Method, envelope.Params)
+			}
+			continue
+		}
+		if envelope.ID != rpc.id {
+			continue
+		}
+		if envelope.Error != nil {
+			return &liveDaemonError{Method: method, Code: envelope.Error.Code, Message: envelope.Error.Message}
+		}
+		if len(envelope.Result) == 0 {
+			return fmt.Errorf("Codex daemon %s returned no result", method)
+		}
+		if result == nil {
+			return nil
+		}
+		return json.Unmarshal(envelope.Result, result)
+	}
+}
+
+func (a *Agent) SharedLiveEnabled() bool { return a.sharedLive }
+
+// app-server proxy carries raw WebSocket bytes over stdio to the existing
+// local control socket. Closing this connection leaves the daemon and turn running.
+func (a *Agent) withSharedDaemon(ctx context.Context, use func(*liveDaemonRPC) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	a.mu.RLock()
+	args := append([]string(nil), a.cliExtraArgs...)
+	env := append([]string(nil), a.configEnv...)
+	if a.codexHome != "" {
+		env = append(env, "CODEX_HOME="+a.codexHome)
+	}
+	cli := a.cmd
+	a.mu.RUnlock()
+	cmd, err := appServerProcess(ctx, a.sharedSSH, cli, "", append(args, "app-server", "proxy"), env)
+	if err != nil {
+		return err
+	}
+	socket, processIO := net.Pipe()
+	defer socket.Close()
+	defer processIO.Close()
+	cmd.Stdin, cmd.Stdout = processIO, processIO
+	cmd.WaitDelay = 2 * time.Second
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start Codex daemon proxy: %w", err)
+	}
+	go func() {
+		_ = cmd.Wait()
+		_ = processIO.Close()
+	}()
+	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
+	defer stop()
+	dialer := websocket.Dialer{
+		NetDialContext:   func(context.Context, string, string) (net.Conn, error) { return socket, nil },
+		HandshakeTimeout: 8 * time.Second,
+	}
+	ws, response, err := dialer.DialContext(ctx, "ws://localhost/", nil)
+	if err != nil {
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		return fmt.Errorf("connect to Codex daemon: %w", err)
+	}
+	defer ws.Close()
+	ws.SetReadLimit(24 << 20)
+	rpc := &liveDaemonRPC{ws: ws}
+	if err := rpc.call(ctx, "initialize", map[string]any{
+		"clientInfo": map[string]string{"name": "cc-connect-weixin-live", "version": "1"},
+		"capabilities": map[string]any{
+			"experimentalApi": true,
+			"optOutNotificationMethods": []string{
+				"item/reasoning/textDelta", "item/reasoning/summaryTextDelta",
+				"item/reasoning/summaryPartAdded", "item/agentMessage/delta",
+				"item/commandExecution/outputDelta", "item/fileChange/outputDelta",
+			},
+		},
+	}, nil); err != nil {
+		return err
+	}
+	if err := ws.WriteJSON(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
+		return err
+	}
+	return use(rpc)
+}
+
+type liveThread struct {
+	ID     string `json:"id"`
+	Cwd    string `json:"cwd"`
+	Status struct {
+		Type  string   `json:"type"`
+		Flags []string `json:"activeFlags"`
+	} `json:"status"`
+}
+
+func (rpc *liveDaemonRPC) thread(ctx context.Context, method string, params map[string]any) (liveThread, error) {
+	var result struct {
+		Thread liveThread `json:"thread"`
+	}
+	err := rpc.call(ctx, method, params, &result)
+	if err == nil && (result.Thread.ID == "" || (params["threadId"] != nil && result.Thread.ID != params["threadId"])) {
+		err = fmt.Errorf("Codex daemon returned a different thread")
+	}
+	return result.Thread, err
+}
+
+type liveItem struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"`
+	Status string `json:"status"`
+	Phase  string `json:"phase"`
+	Text   string `json:"text"`
+}
+
+type liveTurn struct {
+	ID     string     `json:"id"`
+	Status string     `json:"status"`
+	Items  []liveItem `json:"items"`
+}
+
+type liveProgressCapture struct {
+	threadID string
+	turnID   string
+	items    []liveItem
+}
+
+func (c *liveProgressCapture) observe(method string, raw json.RawMessage) {
+	switch method {
+	case "turn/started":
+		var event turnNotification
+		if json.Unmarshal(raw, &event) == nil && event.ThreadID == c.threadID && event.Turn.ID != "" {
+			c.turnID, c.items = event.Turn.ID, nil
+		}
+	case "item/completed":
+		var event struct {
+			ThreadID string   `json:"threadId"`
+			TurnID   string   `json:"turnId"`
+			Item     liveItem `json:"item"`
+		}
+		if json.Unmarshal(raw, &event) != nil || event.ThreadID != c.threadID || event.TurnID == "" {
+			return
+		}
+		switch event.Item.Type {
+		case "agentMessage":
+			if event.Item.Phase != "commentary" {
+				return
+			}
+		case "commandExecution", "fileChange", "webSearch", "mcpToolCall", "dynamicToolCall":
+		default:
+			return
+		}
+		if c.turnID != event.TurnID {
+			c.turnID, c.items = event.TurnID, nil
+		}
+		c.items = append(c.items, event.Item)
+	}
+}
+
+func summarizeLiveItems(stored, observed []liveItem) core.SharedLiveProgress {
+	var progress core.SharedLiveProgress
+	seen := make(map[string]bool)
+	updated := make(map[string]bool, len(observed))
+	for _, item := range observed {
+		if item.ID != "" {
+			updated[item.ID] = true
+		}
+	}
+	for source, items := range [][]liveItem{stored, observed} {
+		for _, item := range items {
+			if item.ID != "" {
+				if seen[item.ID] || (source == 0 && updated[item.ID]) {
+					continue
+				}
+				seen[item.ID] = true
+			}
+			// Keep only actions and public commentary. Raw reasoning, command
+			// text, file contents and tool outputs do not enter this summary.
+			switch item.Type {
+			case "commandExecution":
+				if item.Status == "completed" || item.Status == "failed" {
+					progress.Commands++
+				}
+			case "fileChange":
+				if item.Status == "completed" {
+					progress.Edits++
+				}
+			case "webSearch":
+				progress.Searches++
+			case "mcpToolCall", "dynamicToolCall":
+				if item.Status == "completed" || item.Status == "failed" {
+					progress.ExternalTools++
+				}
+			case "agentMessage":
+				if item.Phase == "commentary" && strings.TrimSpace(item.Text) != "" {
+					note := []rune(strings.TrimSpace(item.Text))
+					progress.Note = string(note[:min(len(note), 200)])
+				}
+			}
+		}
+	}
+	return progress
+}
+
+type liveQueuedSubmission struct {
+	ID       string `json:"id"`
+	ClientID string `json:"clientUserMessageId"`
+}
+
+func (rpc *liveDaemonRPC) queue(ctx context.Context, threadID string) ([]liveQueuedSubmission, error) {
+	var result struct {
+		Data []liveQueuedSubmission `json:"data"`
+	}
+	err := rpc.call(ctx, "thread/queue/list", map[string]any{"threadId": threadID, "limit": 100}, &result)
+	return result.Data, err
+}
+
+func (rpc *liveDaemonRPC) turns(ctx context.Context, threadID, view string, limit int) ([]liveTurn, error) {
+	var result struct {
+		Data []liveTurn `json:"data"`
+	}
+	err := rpc.call(ctx, "thread/turns/list", map[string]any{
+		"threadId": threadID, "limit": limit, "sortDirection": "desc", "itemsView": view,
+	}, &result)
+	return result.Data, err
+}
+
+func (rpc *liveDaemonRPC) snapshot(ctx context.Context, threadID string) (core.SharedLiveSnapshot, error) {
+	thread, err := rpc.thread(ctx, "thread/read", map[string]any{"threadId": threadID})
+	if err != nil {
+		return core.SharedLiveSnapshot{}, err
+	}
+	turns, err := rpc.turns(ctx, threadID, "notLoaded", 12)
+	if err != nil {
+		return core.SharedLiveSnapshot{}, err
+	}
+	if len(turns) > 0 && turns[0].Status == "inProgress" {
+		current, err := rpc.turns(ctx, threadID, "summary", 1)
+		if err != nil {
+			return core.SharedLiveSnapshot{}, err
+		}
+		if len(current) == 1 && current[0].ID == turns[0].ID {
+			turns[0] = current[0]
+		}
+	}
+	queue, err := rpc.queue(ctx, threadID)
+	if err != nil {
+		return core.SharedLiveSnapshot{}, err
+	}
+	status := core.SharedLiveSnapshot{Status: thread.Status.Type, WaitingFor: thread.Status.Flags, Pending: len(queue)}
+	for _, turn := range turns {
+		var observed []liveItem
+		if rpc.capture != nil && rpc.capture.turnID == turn.ID {
+			observed = rpc.capture.items
+		}
+		status.RecentTurns = append(status.RecentTurns, core.SharedLiveTurn{
+			ID: turn.ID, Status: turn.Status, Progress: summarizeLiveItems(turn.Items, observed),
+		})
+	}
+	return status, nil
+}
+
+func (a *Agent) ReadSharedLive(ctx context.Context, threadID string) (snapshot core.SharedLiveSnapshot, err error) {
+	err = a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
+		snapshot, err = rpc.snapshot(ctx, threadID)
+		return err
+	})
+	return
+}
+
+func (a *Agent) WatchSharedLive(ctx context.Context, threadID string, update func(core.SharedLiveSnapshot) bool) error {
+	return a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
+		ticker := time.NewTicker(sharedLiveReadInterval)
+		defer ticker.Stop()
+		rpc.capture = &liveProgressCapture{threadID: threadID}
+		subscribed := false
+		for {
+			snapshot, err := rpc.snapshot(ctx, threadID)
+			if err != nil {
+				return err
+			}
+			if !update(snapshot) {
+				return nil
+			}
+			if !subscribed && (snapshot.Status == "active" || snapshot.Status == "idle") {
+				// An already loaded thread can have public tool and commentary
+				// events that aren't part of its stored history yet.
+				_, err := rpc.thread(ctx, "thread/resume", map[string]any{"threadId": threadID, "excludeTurns": true})
+				if err != nil {
+					return err
+				}
+				subscribed = true
+			} else if snapshot.Status == "notLoaded" {
+				subscribed = false
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
+		}
+	})
+}
+
+func (a *Agent) SubmitSharedLive(ctx context.Context, threadID string, settings core.SharedChatSettings, input core.SharedLiveInput) (result core.SharedLiveSubmission, err error) {
+	result = core.SharedLiveSubmission{ThreadID: threadID, Position: -1}
+	if threadID == "" && input.Insert {
+		return result, core.ErrSharedLiveNoActiveTurn
+	}
+	if a.sharedSSH != nil && len(input.Images)+len(input.Files) > 0 {
+		return result, fmt.Errorf("remote shared Codex chats accept text")
+	}
+	err = a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
+		if input.Insert {
+			return rpc.insert(ctx, result.ThreadID, input)
+		}
+		thread, err := a.loadSharedLiveThread(ctx, rpc, result.ThreadID, settings)
+		if err != nil {
+			return err
+		}
+		result.ThreadID = thread.ID
+		params, err := liveInputParams(thread, input)
+		if err != nil {
+			return err
+		}
+		if err := rpc.setPreferences(ctx, thread.ID, settings, settings.Model != "", settings.ReasoningEffort != ""); err != nil {
+			return err
+		}
+		var queued struct {
+			Submission liveQueuedSubmission `json:"queuedSubmission"`
+		}
+		if err := rpc.call(ctx, "thread/queue/add", params, &queued); err != nil {
+			return err
+		}
+		if queued.Submission.ID == "" || queued.Submission.ClientID != input.ID {
+			return fmt.Errorf("Codex daemon did not confirm the queued message")
+		}
+		if list, err := rpc.queue(ctx, thread.ID); err == nil {
+			result.Position = 0
+			for i, item := range list {
+				if item.ID == queued.Submission.ID {
+					result.Position = i + 1
+					break
+				}
+			}
+		}
+		return nil
+	})
+	return
+}
+
+func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, threadID string, settings core.SharedChatSettings) (liveThread, error) {
+	if threadID == "" {
+		dir := settings.WorkDir
+		if dir == "" {
+			dir = a.GetWorkDir()
+		}
+		if a.sharedSSH == nil && !filepath.IsAbs(dir) {
+			absolute, err := filepath.Abs(dir)
+			if err != nil {
+				return liveThread{}, err
+			}
+			dir = absolute
+		}
+		if dir == "" {
+			return liveThread{}, fmt.Errorf("select a Codex workspace before starting a remote chat")
+		}
+		a.mu.RLock()
+		mode, profile := a.mode, a.permissionProfile
+		a.mu.RUnlock()
+		params := map[string]any{"cwd": dir, "ephemeral": false}
+		if approval, sandbox := appServerModeSettings(mode); approval != "" {
+			params["approvalPolicy"] = approval
+			if profile != "" {
+				params["permissions"] = profile
+			} else if sandbox != "" {
+				params["sandbox"] = sandbox
+			}
+		}
+		return rpc.thread(ctx, "thread/start", params)
+	}
+	thread, err := rpc.thread(ctx, "thread/read", map[string]any{"threadId": threadID})
+	if err != nil {
+		return liveThread{}, err
+	}
+	if thread.Status.Type != "notLoaded" {
+		return thread, nil
+	}
+	// Loading a saved thread lets the daemon dispatch the durable queue.
+	// Preserve its original workdir, provider and permission settings.
+	loaded, err := rpc.thread(ctx, "thread/resume", map[string]any{"threadId": threadID, "excludeTurns": true})
+	if err == nil && thread.Cwd != "" && !sameCodexPath(thread.Cwd, loaded.Cwd) {
+		err = fmt.Errorf("Codex daemon resumed in a different workspace")
+	}
+	return loaded, err
+}
+
+func liveInputParams(thread liveThread, message core.SharedLiveInput) (map[string]any, error) {
+	if len(message.Images)+len(message.Files) > 0 {
+		info, err := os.Stat(thread.Cwd)
+		if !filepath.IsAbs(thread.Cwd) || err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("Codex attachment workspace is unavailable")
+		}
+	}
+	text := core.AppendFileRefs(message.Text, core.SaveFilesToDisk(thread.Cwd, message.ID, message.Files))
+	text, imagePaths, err := stageAppServerImages(thread.Cwd, text, message.Images)
+	if err != nil {
+		return nil, err
+	}
+	input := []map[string]any{{"type": "text", "text": text, "text_elements": []any{}}}
+	for _, image := range imagePaths {
+		input = append(input, map[string]any{"type": "localImage", "path": image})
+	}
+	return map[string]any{"threadId": thread.ID, "clientUserMessageId": message.ID, "input": input}, nil
+}
+
+func (rpc *liveDaemonRPC) insert(ctx context.Context, threadID string, input core.SharedLiveInput) error {
+	thread, err := rpc.thread(ctx, "thread/read", map[string]any{"threadId": threadID})
+	if err != nil {
+		return err
+	}
+	if thread.Status.Type != "active" {
+		return core.ErrSharedLiveNoActiveTurn
+	}
+	turns, err := rpc.turns(ctx, threadID, "notLoaded", 1)
+	if err != nil {
+		return err
+	}
+	if len(turns) == 0 || turns[0].ID == "" || turns[0].Status != "inProgress" {
+		return core.ErrSharedLiveNoActiveTurn
+	}
+	params, err := liveInputParams(thread, input)
+	if err != nil {
+		return err
+	}
+	params["expectedTurnId"] = turns[0].ID
+	var inserted struct {
+		TurnID string `json:"turnId"`
+	}
+	if err := rpc.call(ctx, "turn/steer", params, &inserted); err != nil {
+		var rpcErr *liveDaemonError
+		if errors.As(err, &rpcErr) {
+			text := strings.ToLower(rpcErr.Message)
+			if strings.Contains(text, "no active turn") || strings.Contains(text, "turn id mismatch") ||
+				strings.Contains(text, "expected turn id") || strings.Contains(text, "expectedturnid") {
+				return core.ErrSharedLiveNoActiveTurn
+			}
+		}
+		return err
+	}
+	if inserted.TurnID != turns[0].ID {
+		return fmt.Errorf("Codex daemon did not confirm the active turn")
+	}
+	return nil
+}
+
+func (a *Agent) SetSharedLivePreferences(ctx context.Context, threadID string, settings core.SharedChatSettings, model, effort bool) error {
+	return a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
+		if _, err := a.loadSharedLiveThread(ctx, rpc, threadID, settings); err != nil {
+			return err
+		}
+		return rpc.setPreferences(ctx, threadID, settings, model, effort)
+	})
+}
+
+func (rpc *liveDaemonRPC) setPreferences(ctx context.Context, threadID string, settings core.SharedChatSettings, model, effort bool) error {
+	if !model && !effort {
+		return nil
+	}
+	params := map[string]any{"threadId": threadID}
+	if model {
+		value := settings.Model
+		if value == "" {
+			var configuration struct {
+				Config struct {
+					Model string `json:"model"`
+				} `json:"config"`
+			}
+			read := map[string]any{"includeLayers": false}
+			if settings.WorkDir != "" {
+				read["cwd"] = settings.WorkDir
+			}
+			if err := rpc.call(ctx, "config/read", read, &configuration); err != nil {
+				return err
+			}
+			value = configuration.Config.Model
+			if value == "" {
+				var catalog struct {
+					Data []nativeModel `json:"data"`
+				}
+				if err := rpc.call(ctx, "model/list", map[string]any{"limit": 50}, &catalog); err != nil {
+					return err
+				}
+				for _, candidate := range catalog.Data {
+					if candidate.IsDefault {
+						value = candidate.Model
+						break
+					}
+				}
+			}
+			if value == "" {
+				return fmt.Errorf("Codex daemon did not report a default model")
+			}
+		}
+		params["model"] = value
+	}
+	if effort {
+		if settings.ReasoningEffort == "" {
+			params["effort"] = nil
+		} else {
+			params["effort"] = settings.ReasoningEffort
+		}
+	}
+	return rpc.call(ctx, "thread/settings/update", params, nil)
+}
+
+func (a *Agent) SharedLiveReply(ctx context.Context, threadID, turnID string) (text string, err error) {
+	err = a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
+		cursor, legacy := "", ""
+		for {
+			var page struct {
+				Data []struct {
+					Item liveItem `json:"item"`
+				} `json:"data"`
+				Next string `json:"nextCursor"`
+			}
+			params := map[string]any{"threadId": threadID, "turnId": turnID, "sortDirection": "desc", "limit": 30}
+			if cursor != "" {
+				params["cursor"] = cursor
+			}
+			if err := rpc.call(ctx, "thread/items/list", params, &page); err != nil {
+				return err
+			}
+			for _, row := range page.Data {
+				item := row.Item
+				if item.Type != "agentMessage" || strings.TrimSpace(item.Text) == "" {
+					continue
+				}
+				if item.Phase == "final_answer" {
+					text = item.Text
+					return nil
+				}
+				if item.Phase == "" && legacy == "" {
+					legacy = item.Text
+				}
+			}
+			if page.Next == "" || page.Next == cursor {
+				text = legacy
+				return nil
+			}
+			cursor = page.Next
+		}
+	})
+	return
+}

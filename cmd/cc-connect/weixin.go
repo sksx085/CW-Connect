@@ -552,7 +552,7 @@ func randomWeixinUIN() string {
 }
 
 func printWeixinUsage() {
-	fmt.Println(`Usage: cc-connect weixin <command> [options]
+	fmt.Println(`Usage: cw-connect weixin <command> [options]
 
 Commands:
   setup   QR login when no --token; with --token => bind existing ilink bot token
@@ -575,7 +575,7 @@ Options:
   --debug                   Verbose HTTP logs
 
 Examples:
-  cc-connect weixin setup --project my-bot
-  cc-connect weixin bind --project my-bot --token eyJ...
-  cc-connect weixin setup --project my-bot --token eyJ...`)
+  cw-connect weixin setup --project my-bot
+  cw-connect weixin bind --project my-bot --token eyJ...
+  cw-connect weixin setup --project my-bot --token eyJ...`)
 }

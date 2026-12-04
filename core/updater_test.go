@@ -2,6 +2,20 @@ package core
 
 import "testing"
 
+func TestIsReleaseExecutable(t *testing.T) {
+	for name, want := range map[string]bool{
+		"cw-connect": true,
+		"cw-connect-v0.1.0-windows-amd64/cw-connect.exe": true,
+		"cw-connect-gateway":                             false,
+		"cc-connect":                                     false,
+		"cw-connect.example.toml":                        false,
+	} {
+		if got := IsReleaseExecutable(name); got != want {
+			t.Errorf("IsReleaseExecutable(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestSemverCompare(t *testing.T) {
 	tests := []struct {
 		a, b string
@@ -23,7 +37,7 @@ func TestSemverCompare(t *testing.T) {
 		{"v1.0.0-beta.1", "v1.0.0-beta.1", 0},
 
 		// different pre-release prefixes
-		{"v1.0.0-rc.1", "v1.0.0-beta.1", 1},  // "rc" > "beta" lexicographically
+		{"v1.0.0-rc.1", "v1.0.0-beta.1", 1}, // "rc" > "beta" lexicographically
 		{"v1.0.0-alpha.1", "v1.0.0-beta.1", -1},
 
 		// without 'v' prefix

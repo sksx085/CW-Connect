@@ -555,7 +555,7 @@ func mustManager() daemon.Manager {
 }
 
 func printDaemonUsage() {
-	fmt.Println(`Usage: cc-connect daemon <command> [flags]
+	fmt.Println(`Usage: cw-connect daemon <command> [flags]
 
 Commands:
   install     Install and start as system service

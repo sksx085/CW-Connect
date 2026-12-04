@@ -281,7 +281,7 @@ func main() {
 	}
 
 	if rootOpts.showVersion {
-		fmt.Printf("cc-connect %s\ncommit:  %s\nbuilt:   %s\n", version, commit, buildTime)
+		fmt.Printf("%s %s\ncommit:  %s\nbuilt:   %s\n", core.ProductName, version, commit, buildTime)
 		return
 	}
 
@@ -295,7 +295,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	core.VersionInfo = fmt.Sprintf("cc-connect %s\ncommit: %s\nbuilt: %s", version, commit, buildTime)
+	core.VersionInfo = fmt.Sprintf("%s %s\ncommit: %s\nbuilt: %s", core.ProductName, version, commit, buildTime)
 	core.CurrentVersion = version
 	core.CurrentCommit = commit
 	core.CurrentBuildTime = buildTime
@@ -1672,22 +1672,15 @@ func printUsage() {
 	updateHint := getUpdateHintIfAvailable()
 
 	fmt.Fprintf(os.Stderr, `
-                                              _
-  ___ ___        ___ ___  _ __  _ __   ___  ___| |_
- / __/ __|_____ / __/ _ \| '_ \| '_ \ / _ \/ __| __|
-| (_| (_|_____|  (_| (_) | | | | | | |  __/ (__| |_
- \___\__|      \___\___/|_| |_|_| |_|\___|\___|\__|  %s%s
+CW-Connect %s%s
 
-  Bridge your messaging platforms to local AI coding agents.
-  Supports: Claude Code, Codex, Cursor, Gemini CLI, Qoder CLI, OpenCode
-  Platforms: Feishu, TuiTui, Telegram, Slack, DingTalk, Discord, LINE, WeChat Work, Weixin, QQ, QQ Bot
+  Manage Codex chats in personal WeChat. Based on cc-connect.
 
-  GitHub:  https://github.com/chenhg5/cc-connect
-  Docs:    https://github.com/chenhg5/cc-connect/blob/main/INSTALL.md
+  GitHub:  https://github.com/sksx085/CW-Connect
 
 Usage:
-  cc-connect [flags]
-  cc-connect <command> [args]
+  cw-connect [flags]
+  cw-connect <command> [args]
 
 Flags:
   --config <path>    Path to config file (default: ./config.toml or ~/.cc-connect/config.toml)
@@ -1696,7 +1689,7 @@ Flags:
   --help             Show this help message
 
 Commands:
-  daemon             Manage cc-connect as a background service (systemd/launchd/schtasks)
+  daemon             Manage CW-Connect as a background service (systemd/launchd/schtasks)
     install          Install and start the daemon service
     uninstall        Remove the daemon service
     start            Start the daemon
@@ -1755,18 +1748,18 @@ Commands:
   config-example     (deprecated: use 'config example' instead)
 
 Examples:
-  cc-connect                          Start with default config
-  cc-connect --config /path/to.toml   Start with a specific config file
-  cc-connect daemon install           Install as a system service
-  cc-connect daemon logs -f           Follow daemon logs
-  cc-connect send -m "hello"          Send a message to the active session
-  cc-connect cron list                List all scheduled tasks
-  cc-connect feishu setup             Setup Feishu/Lark bot credentials
-  cc-connect weixin setup             Setup Weixin (ilink) with QR or --token
-  cc-connect yuanbao setup            Setup Yuanbao bot with --token app_key:app_secret
-  cc-connect update                   Update to the latest version
-  cc-connect config format            Format the config file
-  cc-connect config example > c.toml  Save example config to a file
+  cw-connect                          Start with default config
+  cw-connect --config /path/to.toml   Start with a specific config file
+  cw-connect daemon install           Install as a system service
+  cw-connect daemon logs -f           Follow daemon logs
+  cw-connect send -m "hello"          Send a message to the active session
+  cw-connect cron list                List all scheduled tasks
+  cw-connect feishu setup             Setup Feishu/Lark bot credentials
+  cw-connect weixin setup             Setup Weixin (ilink) with QR or --token
+  cw-connect yuanbao setup            Setup Yuanbao bot with --token app_key:app_secret
+  cw-connect update                   Update to the latest version
+  cw-connect config format            Format the config file
+  cw-connect config example > c.toml  Save example config to a file
 
 `, v, updateHint)
 }

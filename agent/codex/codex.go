@@ -41,6 +41,11 @@ type Agent struct {
 	reasoningEffort   string
 	mode              string // "suggest" | "auto-edit" | "full-auto" | "yolo"
 	backend           string // "exec" | "app_server"
+	sharedChats       bool
+	sharedLive        bool
+	sharedHosts       []core.SharedChatHost
+	sharedRemotes     map[string]*Agent
+	sharedSSH         *sharedSSHHost
 	appServerURL      string
 	permissionProfile string
 	codexHome         string
@@ -76,6 +81,14 @@ func New(opts map[string]any) (core.Agent, error) {
 	mode = normalizeMode(mode)
 	backend = normalizeBackend(backend)
 	appServerURL = normalizeAppServerURL(appServerURL)
+	sharedChats, _ := opts["shared_chat_workflow"].(bool)
+	if sharedChats && (backend != "app_server" || appServerListenURL(appServerURL) != "") {
+		return nil, fmt.Errorf("codex: shared_chat_workflow requires the app_server stdio backend")
+	}
+	sharedLive, _ := opts["shared_chat_live"].(bool)
+	if sharedLive && !sharedChats {
+		return nil, fmt.Errorf("codex: shared_chat_live requires shared_chat_workflow")
+	}
 
 	var permissionProfile string
 	if raw, exists := opts["permission_profile"]; exists {
@@ -118,12 +131,14 @@ func New(opts map[string]any) (core.Agent, error) {
 		}
 	}
 
-	return &Agent{
+	a := &Agent{
 		workDir:                 workDir,
 		model:                   model,
 		reasoningEffort:         normalizeReasoningEffort(reasoningEffort),
 		mode:                    mode,
 		backend:                 backend,
+		sharedChats:             sharedChats,
+		sharedLive:              sharedLive,
 		appServerURL:            appServerURL,
 		permissionProfile:       permissionProfile,
 		codexHome:               strings.TrimSpace(codexHome),
@@ -134,7 +149,12 @@ func New(opts map[string]any) (core.Agent, error) {
 		cliExtraArgs:            cliExtraArgs,
 		configEnv:               configEnv,
 		activeIdx:               -1,
-	}, nil
+	}
+	localName, _ := opts["shared_chat_local_name"].(string)
+	if err := a.configureSharedHosts(opts["shared_chat_hosts"], localName); err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 // parseRequestUserInputTimeoutMins converts request_user_input_timeout_mins
@@ -293,7 +313,10 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 	if models, err := a.loadModelsFromCLI(ctx); err == nil && len(models) > 0 {
 		return models
 	} else if err != nil {
-		slog.Debug("codex: native model discovery failed; using fallback", "error", err)
+		slog.Debug("codex: native model discovery failed", "error", err)
+	}
+	if a.sharedSSH != nil {
+		return nil
 	}
 	if models := readCodexModelCatalog(); len(models) > 0 {
 		return models
@@ -559,6 +582,14 @@ func (a *Agent) SetSessionEnv(env []string) {
 
 // StartSession starts or resumes a session using the configured backend and permissions.
 func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentSession, error) {
+	return a.startSession(ctx, sessionID)
+}
+
+func (a *Agent) StartSharedChat(ctx context.Context, sessionID string, settings core.SharedChatSettings) (core.AgentSession, error) {
+	return a.startSession(ctx, sessionID, settings)
+}
+
+func (a *Agent) startSession(ctx context.Context, sessionID string, shared ...core.SharedChatSettings) (core.AgentSession, error) {
 	a.mu.Lock()
 	mode := a.mode
 	model := a.model
@@ -590,6 +621,19 @@ func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentS
 	provName, provAPIKey, provWireAPI, provHeaders := a.activeProviderCodexConfig()
 	a.mu.Unlock()
 
+	if len(shared) > 0 {
+		settings := shared[0]
+		if settings.Model != "" {
+			model = settings.Model
+		}
+		if settings.WorkDir != "" {
+			workDir = settings.WorkDir
+		}
+		if settings.ReasoningEffort != "" {
+			reasoningEffort = settings.ReasoningEffort
+		}
+	}
+
 	if provName != "" {
 		if err := ensureCodexProviderConfig(codexHome, provName, baseURL, provWireAPI, provHeaders); err != nil {
 			slog.Warn("codex: failed to write provider config", "provider", provName, "error", err)
@@ -600,7 +644,10 @@ func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentS
 	}
 
 	if backend == "app_server" {
-		return newAppServerSession(ctx, cliBin, cliExtraArgs, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, systemPrompt, appendPrompt, permissionProfile, requestUserInputTimeout)
+		if a.sharedSSH != nil && (len(shared) == 0 || workDir == "") {
+			return nil, fmt.Errorf("codex: a selected remote shared workspace is required")
+		}
+		return newAppServerSession(ctx, cliBin, cliExtraArgs, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, systemPrompt, appendPrompt, permissionProfile, requestUserInputTimeout, a.sharedSSH, shared...)
 	}
 	if codexHome != "" {
 		extraEnv = append(extraEnv, "CODEX_HOME="+codexHome)

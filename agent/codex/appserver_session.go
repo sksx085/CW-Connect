@@ -167,6 +167,9 @@ type appServerSession struct {
 	extraEnv          []string
 	codexHome         string
 	promptPreamble    string
+	sharedThread      bool
+	sharedEffort      string
+	sharedSSH         *sharedSSHHost
 
 	// requestUserInputTimeout bounds the wait for an AskUserQuestion answer;
 	// <= 0 means defaultRequestUserInputTimeout.
@@ -228,7 +231,7 @@ func (s *appServerSession) userInputTimeout() time.Duration {
 }
 
 // newAppServerSession connects to Codex and verifies the requested permissions before returning a usable session.
-func newAppServerSession(ctx context.Context, cliBin string, cliExtraArgs []string, url, workDir, model, effort, mode, resumeID, baseURL, modelProvider string, extraEnv []string, codexHome string, systemPrompt string, appendPrompt string, permissionProfile string, requestUserInputTimeout time.Duration) (*appServerSession, error) {
+func newAppServerSession(ctx context.Context, cliBin string, cliExtraArgs []string, url, workDir, model, effort, mode, resumeID, baseURL, modelProvider string, extraEnv []string, codexHome string, systemPrompt string, appendPrompt string, permissionProfile string, requestUserInputTimeout time.Duration, remote *sharedSSHHost, shared ...core.SharedChatSettings) (*appServerSession, error) {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	s := &appServerSession{
 		cliBin:                  cliBin,
@@ -251,6 +254,11 @@ func newAppServerSession(ctx context.Context, cliBin string, cliExtraArgs []stri
 		pending:                 make(map[int64]chan rpcResponseEnvelope),
 		pendingApprovals:        make(map[string]chan core.PermissionResult),
 		preambleSent:            resumeID != "" && resumeID != core.ContinueSession,
+		sharedThread:            len(shared) > 0,
+		sharedSSH:               remote,
+	}
+	if len(shared) > 0 {
+		s.sharedEffort = shared[0].ReasoningEffort
 	}
 	s.alive.Store(true)
 
@@ -313,19 +321,14 @@ func (s *appServerSession) connect() error {
 	if baseURL := strings.TrimSpace(s.baseURL); baseURL != "" {
 		args = append(args, "-c", fmt.Sprintf("openai_base_url=%q", baseURL))
 	}
-	bin, err := resolveCodexExecutable(s.cliBin)
-	if err != nil {
-		return fmt.Errorf("codex app-server resolve CLI: %w", err)
-	}
 	args = append(append([]string(nil), s.cliExtraArgs...), args...)
-	cmd := exec.CommandContext(s.ctx, bin, args...)
-	cmd.Dir = s.workDir
 	env := append([]string(nil), s.extraEnv...)
 	if s.codexHome != "" {
 		env = append(env, "CODEX_HOME="+s.codexHome)
 	}
-	if len(env) > 0 {
-		cmd.Env = core.MergeEnv(os.Environ(), env)
+	cmd, err := appServerProcess(s.ctx, s.sharedSSH, s.cliBin, s.workDir, args, env)
+	if err != nil {
+		return fmt.Errorf("codex app-server process: %w", err)
 	}
 
 	stdin, err := cmd.StdinPipe()
@@ -394,6 +397,9 @@ func (s *appServerSession) ensureThread(resumeID string) error {
 	if resumeID != "" && resumeID != core.ContinueSession {
 		params := s.threadRequestParams()
 		params["threadId"] = resumeID
+		if s.sharedThread {
+			params["excludeTurns"] = true
+		}
 
 		var resp threadResumeResponse
 		if err := s.request("thread/resume", params, &resp); err != nil {
@@ -401,6 +407,9 @@ func (s *appServerSession) ensureThread(resumeID string) error {
 		}
 		if resp.Thread.ID == "" {
 			return fmt.Errorf("codex app-server resume returned empty thread id")
+		}
+		if s.sharedThread && (resp.Thread.ID != resumeID || !sameCodexPath(resp.Cwd, s.workDir)) {
+			return fmt.Errorf("codex app-server returned a different shared chat or work directory")
 		}
 		if err := s.validatePermissionProfile(resp.ActivePermissionProfile); err != nil {
 			return err
@@ -417,6 +426,9 @@ func (s *appServerSession) ensureThread(resumeID string) error {
 	}
 	if resp.Thread.ID == "" {
 		return fmt.Errorf("codex app-server start returned empty thread id")
+	}
+	if s.sharedSSH != nil && !sameCodexPath(resp.Cwd, s.workDir) {
+		return fmt.Errorf("codex app-server returned a different remote work directory")
 	}
 	if err := s.validatePermissionProfile(resp.ActivePermissionProfile); err != nil {
 		return err
@@ -536,13 +548,16 @@ func (s *appServerSession) Send(prompt string, messageID string, images []core.I
 	if !s.alive.Load() {
 		return fmt.Errorf("session is closed")
 	}
+	if s.sharedSSH != nil && len(files)+len(images) > 0 {
+		return fmt.Errorf("remote shared chats accept text messages")
+	}
 
 	if len(files) > 0 {
 		filePaths := core.SaveFilesToDisk(s.workDir, messageID, files)
 		prompt = core.AppendFileRefs(prompt, filePaths)
 	}
 
-	prompt, imagePaths, err := s.stageImages(prompt, images)
+	prompt, imagePaths, err := stageAppServerImages(s.workDir, prompt, images)
 	if err != nil {
 		return err
 	}
@@ -649,12 +664,12 @@ func (s *appServerSession) steerTurn(threadID, expectedTurnID string, input []ma
 	return nil
 }
 
-func (s *appServerSession) stageImages(prompt string, images []core.ImageAttachment) (string, []string, error) {
+func stageAppServerImages(workDir, prompt string, images []core.ImageAttachment) (string, []string, error) {
 	if len(images) == 0 {
 		return prompt, nil, nil
 	}
 
-	imgDir := filepath.Join(s.workDir, ".cc-connect", "images")
+	imgDir := filepath.Join(workDir, ".cc-connect", "images")
 	if err := os.MkdirAll(imgDir, 0o755); err != nil {
 		return "", nil, fmt.Errorf("codex app-server: create image dir: %w", err)
 	}
@@ -1085,6 +1100,9 @@ func (s *appServerSession) GetModel() string {
 }
 
 func (s *appServerSession) GetReasoningEffort() string {
+	if s.sharedEffort != "" {
+		return s.sharedEffort
+	}
 	s.runtimeMu.RLock()
 	defer s.runtimeMu.RUnlock()
 	return strings.TrimSpace(s.effort)

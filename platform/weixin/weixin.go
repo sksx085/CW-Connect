@@ -323,6 +323,12 @@ func pickBool(v any) bool {
 
 func (p *Platform) Name() string { return "weixin" }
 
+// Account-wide chat browsing is available only to the exact bound owner.
+func (p *Platform) AllowsSharedChats(userID string) bool {
+	owner := strings.TrimSpace(p.allowFrom)
+	return owner != "" && owner != "*" && owner == userID && !strings.ContainsAny(owner, ", \t\r\n")
+}
+
 func (p *Platform) loadSyncBuf() {
 	if p.syncBufPath == "" {
 		return

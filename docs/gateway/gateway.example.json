@@ -1,0 +1,9 @@
+{
+  "listen": "127.0.0.1:7366",
+  "certFile": "/absolute/path/to/gateway-cert.pem",
+  "keyFile": "/absolute/path/to/gateway-key.pem",
+  "tokenFile": "/absolute/path/to/gateway.token",
+  "hosts": {
+    "mac-mini": "mac-mini.example.internal:22"
+  }
+}

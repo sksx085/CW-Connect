@@ -39,7 +39,408 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
+
+type sharedJourneyPlatform struct{ stubPlatformEngine }
+
+func (p *sharedJourneyPlatform) AllowsSharedChats(userID string) bool { return userID == "owner" }
+
+type sharedJourneyAgent struct {
+	cujAgent
+	dir           string
+	chats         []SharedChat
+	resumeBlocked bool
+}
+
+func (a *sharedJourneyAgent) SharedChatsEnabled() bool { return true }
+func (a *sharedJourneyAgent) SetWorkDir(dir string)    { a.dir = dir }
+func (a *sharedJourneyAgent) GetWorkDir() string       { return a.dir }
+func (a *sharedJourneyAgent) SetModel(string)          {}
+func (a *sharedJourneyAgent) GetModel() string         { return "" }
+func (a *sharedJourneyAgent) AvailableModels(context.Context) []ModelOption {
+	return []ModelOption{{Name: "model-one"}, {Name: "model-two"}}
+}
+func (a *sharedJourneyAgent) SharedChatReasoning(_ context.Context, model string) (SharedReasoningOptions, error) {
+	if model == "model-one" {
+		return SharedReasoningOptions{Model: model, Default: "medium", Efforts: []string{"low", "medium"}}, nil
+	}
+	return SharedReasoningOptions{Model: "model-two", Default: "low", Efforts: []string{"low", "high"}}, nil
+}
+
+func (a *sharedJourneyAgent) ListSharedChats(_ context.Context, q SharedChatQuery) (SharedChatPage, error) {
+	page := SharedChatPage{}
+	for _, chat := range a.chats {
+		if (q.WorkDir == "" || chat.WorkDir == q.WorkDir) &&
+			(q.Keyword == "" || strings.Contains(chat.Title, q.Keyword)) && chat.Archived == q.Archived {
+			page.Chats = append(page.Chats, chat)
+		}
+	}
+	return page, nil
+}
+
+func (a *sharedJourneyAgent) ReadSharedHistory(_ context.Context, thread, cursor string, _ int) (SharedHistoryPage, error) {
+	if cursor == "earlier" {
+		return SharedHistoryPage{Entries: []HistoryEntry{{Role: "assistant", Content: thread + " first exchange"}}}, nil
+	}
+	return SharedHistoryPage{
+		Entries: []HistoryEntry{{Role: "assistant", Content: thread + " latest desktop turn"}}, Next: "earlier",
+	}, nil
+}
+
+type sharedJourneySession struct {
+	*cujAgentSession
+	id string
+}
+
+func (s sharedJourneySession) CurrentSessionID() string { return s.id }
+
+func (a *sharedJourneyAgent) StartSharedChat(_ context.Context, id string, settings SharedChatSettings) (AgentSession, error) {
+	if a.resumeBlocked {
+		return nil, errors.New("thread-store conflict: already has an active writer")
+	}
+	s := newCUJAgentSession()
+	s.reply = fmt.Sprintf("continued %s in %s with %s at %s", id, filepath.Base(settings.WorkDir), settings.Model, settings.ReasoningEffort)
+	return sharedJourneySession{cujAgentSession: s, id: id}, nil
+}
+
+func TestCUJ_B9_SharedChatWorkspaceHistoryAndModel(t *testing.T) {
+	first := filepath.Join(t.TempDir(), "first")
+	second := filepath.Join(t.TempDir(), "second")
+	for _, dir := range []string{first, second} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &sharedJourneyAgent{
+		dir: first, chats: []SharedChat{
+			{ID: "first-native", Title: "First topic", WorkDir: first},
+			{ID: "second-native", Title: "Second topic", WorkDir: second},
+		},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	e := NewEngine("test", a, []Platform{p}, path, LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	const key = "test:owner"
+	send := func(text string) {
+		e.ReceiveMessage(p, &Message{SessionKey: key, Platform: p.Name(), UserID: "owner", Content: text, ReplyCtx: "ctx"})
+	}
+	await := func(text string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, reply := range p.getSent() {
+				if strings.Contains(reply, text) {
+					return
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("expected visible reply %q, got %v", text, p.getSent())
+	}
+
+	send("/switch_chat")
+	await("Workspaces")
+	send("1")
+	await("2. second")
+	send("2")
+	await("Second topic")
+	send("1")
+	await("second-native latest desktop turn")
+	send("/history more")
+	await("second-native first exchange")
+	send("/switch_model")
+	await("2. model-two")
+	send("2")
+	await("next turn in this chat will use model-two")
+	send("/switch_reasoning")
+	await("2. high")
+	send("ultra")
+	await("Choose a reasoning effort listed for this model.")
+	send("2")
+	await("next turn in this chat will use high reasoning")
+	send("/switch_reasoning current")
+	await("Reasoning effort for this chat · high")
+	send("continue from the desktop")
+	await("continued second-native in second with model-two at high")
+
+	// Reload the disk snapshot to make sure the selected workspace, model,
+	// and original thread survive a restart.
+	reopened := NewSessionManager(path)
+	active := reopened.GetOrCreateActive(key)
+	settings := active.sharedChatSettings()
+	if active.GetAgentSessionID() != "second-native" || settings.WorkDir != second ||
+		settings.Model != "model-two" || settings.ReasoningEffort != "high" {
+		t.Fatalf("shared selection was not persisted: %s %+v", active.GetAgentSessionID(), settings)
+	}
+}
+
+func TestCUJ_B11_SharedReasoningResetsForAnIncompatibleModel(t *testing.T) {
+	a := &sharedJourneyAgent{dir: t.TempDir()}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	e := NewEngine("test", a, []Platform{p}, "", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(text string) {
+		e.ReceiveMessage(p, &Message{SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", Content: text, ReplyCtx: "ctx"})
+	}
+	send("/switch_model effort high")
+	send("/switch_model model-one")
+	send("/switch_reasoning current")
+	replies := strings.Join(p.getSent(), "\n")
+	for _, want := range []string{
+		"The next turn in this chat will use high reasoning.",
+		"Reasoning effort now follows the new model's default.",
+		"model-one\nThis chat follows the Codex default reasoning effort. (medium)",
+	} {
+		if !strings.Contains(replies, want) {
+			t.Fatalf("expected %q in replies: %s", want, replies)
+		}
+	}
+}
+
+func TestCUJ_B10_SharedChatWriterConflictKeepsThread(t *testing.T) {
+	dir := t.TempDir()
+	a := &sharedJourneyAgent{
+		dir: dir, resumeBlocked: true,
+		chats: []SharedChat{{ID: "native-id", Title: "Working topic", WorkDir: dir}},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	e := NewEngine("test", a, []Platform{p}, "", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(text string) {
+		e.ReceiveMessage(p, &Message{SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", Content: text, ReplyCtx: "ctx"})
+	}
+	send("/switch_chat recent")
+	send("1")
+	send("try the original chat")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(strings.Join(p.getSent(), "\n"), "This chat is in use") {
+			if a.nextID != 0 || e.sessions.GetOrCreateActive("test:owner").GetAgentSessionID() != "native-id" {
+				t.Fatal("writer conflict forked the original chat")
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("writer conflict was not visible, got %v", p.getSent())
+}
+
+func TestSharedHistoryChunkPreservesUTF8(t *testing.T) {
+	full := strings.Repeat("会话🪴", 750)
+	first, remaining := sharedHistoryChunk(full)
+	if len(first) > 2000 || first+remaining != full || !utf8.ValidString(first) || !utf8.ValidString(remaining) {
+		t.Fatal("the message must page without dropping or splitting characters")
+	}
+}
+
+type sharedLiveJourneyAgent struct {
+	*sharedJourneyAgent
+	mu          sync.Mutex
+	snapshots   map[string]SharedLiveSnapshot
+	updates     map[string]chan SharedLiveSnapshot
+	submissions []SharedLiveInput
+}
+
+func (*sharedLiveJourneyAgent) SharedLiveEnabled() bool { return true }
+
+func (a *sharedLiveJourneyAgent) ReadSharedLive(_ context.Context, thread string) (SharedLiveSnapshot, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.snapshots[thread], nil
+}
+
+func (a *sharedLiveJourneyAgent) WatchSharedLive(ctx context.Context, thread string, update func(SharedLiveSnapshot) bool) error {
+	snapshot, _ := a.ReadSharedLive(ctx, thread)
+	if !update(snapshot) {
+		return nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case snapshot := <-a.updates[thread]:
+			if !update(snapshot) {
+				return nil
+			}
+		}
+	}
+}
+
+func (a *sharedLiveJourneyAgent) SubmitSharedLive(_ context.Context, thread string, _ SharedChatSettings, input SharedLiveInput) (SharedLiveSubmission, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.submissions = append(a.submissions, input)
+	return SharedLiveSubmission{ThreadID: thread, Position: 1}, nil
+}
+
+func (*sharedLiveJourneyAgent) SetSharedLivePreferences(context.Context, string, SharedChatSettings, bool, bool) error {
+	return nil
+}
+
+func (*sharedLiveJourneyAgent) SharedLiveReply(_ context.Context, _, turn string) (string, error) {
+	return "Final reply for " + turn, nil
+}
+
+func TestCUJ_B13_SharedLiveQueueAndInsertFollowTheOriginalTurn(t *testing.T) {
+	dir := t.TempDir()
+	agent := &sharedLiveJourneyAgent{
+		sharedJourneyAgent: &sharedJourneyAgent{dir: dir, chats: []SharedChat{
+			{ID: "active-chat", Title: "Desktop topic", WorkDir: dir, Live: &SharedLiveSnapshot{Status: "active"}},
+			{ID: "other-chat", Title: "Other topic", WorkDir: dir},
+		}},
+		snapshots: map[string]SharedLiveSnapshot{
+			"active-chat": {Status: "active", RecentTurns: []SharedLiveTurn{{ID: "desktop-turn", Status: "inProgress"}}},
+			"other-chat":  {Status: "idle"},
+		},
+		updates: map[string]chan SharedLiveSnapshot{
+			"active-chat": make(chan SharedLiveSnapshot, 4), "other-chat": make(chan SharedLiveSnapshot, 4),
+		},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(content string) {
+		e.ReceiveMessage(p, &Message{SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", Content: content, ReplyCtx: "ctx"})
+	}
+	await := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(strings.Join(p.getSent(), "\n"), want) {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("Expected a visible reply %q, got %v", want, p.getSent())
+	}
+	send("/switch_chat recent")
+	await("Desktop topic")
+	send("1")
+	await("Processing · 0 queued")
+	send("a normal message")
+	await("Queued · position 1")
+	send("插入：a supplement")
+	await("Added to the current turn")
+	agent.mu.Lock()
+	received := append([]SharedLiveInput(nil), agent.submissions...)
+	agent.mu.Unlock()
+	if len(received) != 2 || received[0].Insert || !received[1].Insert || received[1].Text != "a supplement" {
+		t.Fatalf("Unexpected live submissions: %+v", received)
+	}
+	send("/switch_chat recent")
+	send("2")
+	await("Idle · 0 queued")
+	agent.updates["other-chat"] <- SharedLiveSnapshot{Status: "active", RecentTurns: []SharedLiveTurn{
+		{ID: "other-desktop-turn", Status: "inProgress"},
+	}}
+	await("「Other topic」 Processing · 0 queued")
+	finished := SharedLiveSnapshot{Status: "active", RecentTurns: []SharedLiveTurn{
+		{ID: "queued-turn", Status: "inProgress"}, {ID: "desktop-turn", Status: "completed"},
+	}}
+	agent.updates["active-chat"] <- finished
+	await("「Desktop topic」 Completed\n\nFinal reply for desktop-turn")
+	agent.updates["active-chat"] <- SharedLiveSnapshot{Status: "idle", RecentTurns: []SharedLiveTurn{
+		{ID: "queued-turn", Status: "completed"}, {ID: "desktop-turn", Status: "completed"},
+	}}
+	await("「Desktop topic」 Completed\n\nFinal reply for queued-turn")
+	if count := strings.Count(strings.Join(p.getSent(), "\n"), "Final reply for desktop-turn"); count != 1 {
+		t.Fatalf("The desktop completion was delivered %d times", count)
+	}
+}
+
+type hostedSharedJourneyAgent struct {
+	*sharedJourneyAgent
+	remote *remoteSharedJourneyAgent
+}
+
+func (a *hostedSharedJourneyAgent) SharedChatHosts() []SharedChatHost {
+	return []SharedChatHost{{Label: "MacBook"}, {ID: "mini", Label: "Mac mini"}}
+}
+
+func (a *hostedSharedJourneyAgent) SharedChatHost(id string) (SharedChatAgent, bool) {
+	if id == "mini" {
+		return a.remote, true
+	}
+	return nil, false
+}
+
+type remoteSharedJourneyAgent struct{ *sharedJourneyAgent }
+
+func (a *remoteSharedJourneyAgent) CheckSharedChatWorkspace(_ context.Context, dir string) error {
+	if dir != a.dir {
+		return errors.New("unknown remote directory")
+	}
+	return nil
+}
+
+func (a *remoteSharedJourneyAgent) ReadSharedHistory(context.Context, string, string, int) (SharedHistoryPage, error) {
+	return SharedHistoryPage{Entries: []HistoryEntry{{Role: "assistant", Content: "Mac mini native history"}}}, nil
+}
+
+func (a *remoteSharedJourneyAgent) AvailableModels(context.Context) []ModelOption {
+	return []ModelOption{{Name: "mini-model"}}
+}
+
+func (a *remoteSharedJourneyAgent) SharedChatReasoning(context.Context, string) (SharedReasoningOptions, error) {
+	return SharedReasoningOptions{Model: "mini-model", Default: "high", Efforts: []string{"high"}}, nil
+}
+
+func TestCUJ_B12_SharedChatsKeepHostsSeparate(t *testing.T) {
+	const key, nativeID, remoteDir = "test:owner", "identical-native-id", "/Volumes/other-mac/mini-project"
+	localDir := t.TempDir()
+	a := &hostedSharedJourneyAgent{
+		sharedJourneyAgent: &sharedJourneyAgent{dir: localDir, chats: []SharedChat{
+			{ID: nativeID, Title: "MacBook topic", WorkDir: localDir},
+		}},
+		remote: &remoteSharedJourneyAgent{&sharedJourneyAgent{dir: remoteDir, chats: []SharedChat{
+			{ID: nativeID, Title: "Mini topic", WorkDir: remoteDir},
+		}}},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	snapshot := filepath.Join(t.TempDir(), "sessions.json")
+	e := NewEngine("test", a, []Platform{p}, snapshot, LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(input, want string) {
+		t.Helper()
+		prior := len(p.getSent())
+		e.ReceiveMessage(p, &Message{SessionKey: key, Platform: p.Name(), UserID: "owner", Content: input, ReplyCtx: "ctx"})
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(strings.Join(p.getSent()[prior:], "\n"), want) {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("after %q wanted %q, got %v", input, want, p.getSent()[prior:])
+	}
+	send("/switch_chat", "2. Mac mini")
+	send("2", "Mac mini\nWhich Codex chat?")
+	send("2", "Mini topic")
+	send("1", "Mac mini native history")
+	send("/switch_model", "1. mini-model")
+	send("1", "next turn in this chat will use mini-model")
+	send("/switch_reasoning high", "will use high reasoning")
+	send("continue remotely", "continued "+nativeID+" in mini-project with mini-model at high")
+	send("/switch_chat hosts", "1. MacBook")
+	send("1", "MacBook\nWhich Codex chat?")
+	send("2", "MacBook topic")
+	send("1", nativeID+" latest desktop turn")
+	send("/switch_model current", "uses the Codex default model")
+	send("/switch_chat", "2. Mac mini")
+	send("2", "Mac mini\nWhich Codex chat?")
+	send("2", "Mini topic")
+	send("1", "Mac mini native history")
+	send("/switch_model current", "mini-model")
+
+	active := NewSessionManager(snapshot).GetOrCreateActive(key)
+	settings := active.sharedChatSettings()
+	if active.GetAgentSessionID() != nativeID || settings.Host != "mini" || settings.Model != "mini-model" ||
+		settings.WorkDir != remoteDir || settings.ReasoningEffort != "high" {
+		t.Fatalf("selected remote chat was not restored: %+v", settings)
+	}
+}
 
 // CUJ: submit work during slow startup, queue a follow-up while the agent is
 // working, then check status. Both messages have receipts before either answer;

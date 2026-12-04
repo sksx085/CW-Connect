@@ -15,14 +15,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 const (
-	githubRepo   = "chenhg5/cc-connect"
+	githubRepo   = core.ReleaseRepository
 	githubAPI    = "https://api.github.com/repos/" + githubRepo + "/releases/latest"
 	githubAllAPI = "https://api.github.com/repos/" + githubRepo + "/releases"
 	downloadBase = "https://github.com/" + githubRepo + "/releases/download"
-	giteeAPI     = "https://gitee.com/api/v5/repos/cg33/cc-connect/releases/latest"
 )
 
 // cachedLatestVersion 缓存最新版本信息，避免频繁请求API
@@ -41,51 +42,18 @@ type githubRelease struct {
 	Prerelease bool   `json:"prerelease"`
 }
 
-// fetchLatestStableReleaseAsync 异步获取最新稳定版本（非pre-release）
-// 优先使用Gitee，如果失败则回退到GitHub
+// fetchLatestStableReleaseAsync reads the CW-Connect feed without blocking startup.
 func fetchLatestStableReleaseAsync() {
 	go func() {
-		release, err := fetchLatestStableFromGitee()
+		release, err := fetchLatestStableRelease()
 		if err != nil || release == nil || release.TagName == "" {
-			// Gitee失败，尝试GitHub
-			release, err = fetchLatestStableRelease()
-			if err != nil || release == nil {
-				return
-			}
+			return
 		}
-		// 缓存结果
 		cachedLatestVersion.mu.Lock()
 		cachedLatestVersion.version = release.TagName
 		cachedLatestVersion.timestamp = time.Now()
 		cachedLatestVersion.mu.Unlock()
 	}()
-}
-
-// fetchLatestStableFromGitee 从Gitee获取最新稳定版本
-func fetchLatestStableFromGitee() (*githubRelease, error) {
-	client := &http.Client{Timeout: 3 * time.Second}
-	req, _ := http.NewRequest("GET", giteeAPI, nil)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("gitee API returned HTTP %d", resp.StatusCode)
-	}
-
-	var release githubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return nil, err
-	}
-	// Gitee的latest通常就是稳定版，但检查Prerelease以防万一
-	if release.Prerelease {
-		return nil, nil
-	}
-	return &release, nil
 }
 
 // checkUpdateAsync 启动异步版本检查（不阻塞）
@@ -116,7 +84,7 @@ func getUpdateHintIfAvailable() string {
 	}
 
 	if isNewer(cachedVer, version) {
-		return fmt.Sprintf("\n📦 Update available: %s → %s  (run: cc-connect update)\n", version, cachedVer)
+		return fmt.Sprintf("\n📦 Update available: %s → %s  (run: cw-connect update)\n", version, cachedVer)
 	}
 	return ""
 }
@@ -129,7 +97,7 @@ func runUpdate() {
 		}
 	}
 
-	fmt.Printf("cc-connect %s\n", version)
+	fmt.Printf("%s %s\n", core.ProductName, version)
 	if pre {
 		fmt.Println("Checking for updates (including pre-releases)...")
 	} else {
@@ -202,7 +170,7 @@ func runUpdate() {
 	syncNpmPackageVersion(execPath, strings.TrimPrefix(latest, "v"))
 
 	fmt.Printf("Updated to %s\n", latest)
-	fmt.Println("Restart cc-connect to use the new version.")
+	fmt.Println("Restart CW-Connect to use the new version.")
 }
 
 // fetchRelease returns the latest release. If pre=true, includes pre-releases.
@@ -287,7 +255,7 @@ func fetchLatestStableRelease() (*githubRelease, error) {
 func binaryAssetName(tag string) string {
 	goos := runtime.GOOS
 	goarch := runtime.GOARCH
-	name := fmt.Sprintf("cc-connect-%s-%s-%s", tag, goos, goarch)
+	name := fmt.Sprintf("%s-%s-%s-%s", core.CommandName, tag, goos, goarch)
 	if goos == "windows" {
 		name += ".exe"
 	}
@@ -297,14 +265,14 @@ func binaryAssetName(tag string) string {
 func archiveAssetName(tag string) string {
 	goos := runtime.GOOS
 	goarch := runtime.GOARCH
-	base := fmt.Sprintf("cc-connect-%s-%s-%s", tag, goos, goarch)
+	base := fmt.Sprintf("%s-%s-%s-%s", core.CommandName, tag, goos, goarch)
 	if goos == "windows" {
 		return base + ".zip"
 	}
 	return base + ".tar.gz"
 }
 
-// extractBinaryFromArchive extracts the cc-connect binary from a .tar.gz or .zip archive.
+// extractBinaryFromArchive extracts the CW-Connect binary from a .tar.gz or .zip archive.
 func extractBinaryFromArchive(archivePath, archiveName string) (string, error) {
 	if strings.HasSuffix(archiveName, ".zip") {
 		return extractFromZip(archivePath)
@@ -337,7 +305,7 @@ func extractFromTarGz(archivePath string) (string, error) {
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		if strings.HasPrefix(hdr.Name, "cc-connect") {
+		if core.IsReleaseExecutable(hdr.Name) {
 			tmp, err := os.CreateTemp("", "cc-connect-update-*")
 			if err != nil {
 				return "", err
@@ -362,7 +330,7 @@ func extractFromZip(archivePath string) (string, error) {
 	defer r.Close()
 
 	for _, f := range r.File {
-		if !strings.HasPrefix(f.Name, "cc-connect") {
+		if !core.IsReleaseExecutable(f.Name) || f.FileInfo().IsDir() {
 			continue
 		}
 		rc, err := f.Open()

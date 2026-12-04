@@ -192,6 +192,77 @@ func (i *I18n) SetLang(lang Language) {
 type MsgKey string
 
 const (
+	MsgSharedHelp                   MsgKey = "shared_help"
+	MsgSharedUnavailable            MsgKey = "shared_unavailable"
+	MsgSharedChatHome               MsgKey = "shared_chat_home"
+	MsgSharedHosts                  MsgKey = "shared_hosts"
+	MsgSharedHostControl            MsgKey = "shared_host_control"
+	MsgSharedLocalHost              MsgKey = "shared_local_host"
+	MsgSharedHostUnavailable        MsgKey = "shared_host_unavailable"
+	MsgSharedRemoteText             MsgKey = "shared_remote_text"
+	MsgSharedCancelled              MsgKey = "shared_cancelled"
+	MsgSharedWorkspaces             MsgKey = "shared_workspaces"
+	MsgSharedChats                  MsgKey = "shared_chats"
+	MsgSharedNoChats                MsgKey = "shared_no_chats"
+	MsgSharedNext                   MsgKey = "shared_next"
+	MsgSharedControl                MsgKey = "shared_control"
+	MsgSharedNewHint                MsgKey = "shared_new_hint"
+	MsgSharedUntitled               MsgKey = "shared_untitled"
+	MsgSharedChooseNumber           MsgKey = "shared_choose_number"
+	MsgSharedNoMore                 MsgKey = "shared_no_more"
+	MsgSharedArchived               MsgKey = "shared_archived"
+	MsgSharedInvalidDir             MsgKey = "shared_invalid_dir"
+	MsgSharedBusy                   MsgKey = "shared_busy"
+	MsgSharedNewReady               MsgKey = "shared_new_ready"
+	MsgSharedSelected               MsgKey = "shared_selected"
+	MsgSharedYou                    MsgKey = "shared_you"
+	MsgSharedHistoryMore            MsgKey = "shared_history_more"
+	MsgSharedHistory                MsgKey = "shared_history"
+	MsgSharedReadFailed             MsgKey = "shared_read_failed"
+	MsgSharedResumeFailed           MsgKey = "shared_resume_failed"
+	MsgSharedModelDefault           MsgKey = "shared_model_default"
+	MsgSharedModelCurrent           MsgKey = "shared_model_current"
+	MsgSharedModels                 MsgKey = "shared_models"
+	MsgSharedModelControl           MsgKey = "shared_model_control"
+	MsgSharedModelUnknown           MsgKey = "shared_model_unknown"
+	MsgSharedModelChanged           MsgKey = "shared_model_changed"
+	MsgSharedMenuExpired            MsgKey = "shared_menu_expired"
+	MsgSharedReasoningShortcut      MsgKey = "shared_reasoning_shortcut"
+	MsgSharedLiveStatus             MsgKey = "shared_live_status"
+	MsgSharedLiveRunning            MsgKey = "shared_live_running"
+	MsgSharedLiveIdle               MsgKey = "shared_live_idle"
+	MsgSharedLivePending            MsgKey = "shared_live_pending"
+	MsgSharedLiveWaitingApproval    MsgKey = "shared_live_waiting_approval"
+	MsgSharedLiveWaitingInput       MsgKey = "shared_live_waiting_input"
+	MsgSharedLiveCompleted          MsgKey = "shared_live_completed"
+	MsgSharedLiveFailed             MsgKey = "shared_live_failed"
+	MsgSharedLiveInterrupted        MsgKey = "shared_live_interrupted"
+	MsgSharedLiveUnavailable        MsgKey = "shared_live_unavailable"
+	MsgSharedLiveNotice             MsgKey = "shared_live_notice"
+	MsgSharedLiveQueued             MsgKey = "shared_live_queued"
+	MsgSharedLiveSubmitted          MsgKey = "shared_live_submitted"
+	MsgSharedLiveAccepted           MsgKey = "shared_live_accepted"
+	MsgSharedLiveInserted           MsgKey = "shared_live_inserted"
+	MsgSharedLiveNoTurn             MsgKey = "shared_live_no_turn"
+	MsgSharedLiveInsertUsage        MsgKey = "shared_live_insert_usage"
+	MsgSharedLiveUnconfirmed        MsgKey = "shared_live_unconfirmed"
+	MsgSharedLivePreferenceFailed   MsgKey = "shared_live_preference_failed"
+	MsgSharedLiveProgress           MsgKey = "shared_live_progress"
+	MsgSharedLiveProgressCommands   MsgKey = "shared_live_progress_commands"
+	MsgSharedLiveProgressSearches   MsgKey = "shared_live_progress_searches"
+	MsgSharedLiveProgressEdits      MsgKey = "shared_live_progress_edits"
+	MsgSharedLiveProgressTools      MsgKey = "shared_live_progress_tools"
+	MsgSharedReasoningUnavailable   MsgKey = "shared_reasoning_unavailable"
+	MsgSharedReasoningNoChoices     MsgKey = "shared_reasoning_no_choices"
+	MsgSharedReasoningCurrent       MsgKey = "shared_reasoning_current"
+	MsgSharedReasoningDefault       MsgKey = "shared_reasoning_default"
+	MsgSharedReasoningControl       MsgKey = "shared_reasoning_control"
+	MsgSharedReasoningInvalid       MsgKey = "shared_reasoning_invalid"
+	MsgSharedReasoningChanged       MsgKey = "shared_reasoning_changed"
+	MsgSharedReasoningResetForModel MsgKey = "shared_reasoning_reset_for_model"
+)
+
+const (
 	MsgStarting                  MsgKey = "starting"
 	MsgThinking                  MsgKey = "thinking"
 	MsgTool                      MsgKey = "tool"
@@ -704,6 +775,265 @@ const (
 )
 
 var messages = map[MsgKey]map[Language]string{
+	MsgSharedHelp: {
+		LangEnglish:            "/switch_chat · Browse workspaces, recent chats, and archives\n/switch_model · Choose a model for this chat\n/switch_reasoning · Choose its reasoning effort\n/history more · Read earlier history",
+		LangChinese:            "/switch_chat · 按工作区、最近记录或归档找聊天\n/switch_model · 给当前聊天换模型\n/switch_reasoning · 选择当前聊天的推理档位\n/history more · 翻看更早的聊天记录",
+		LangTraditionalChinese: "/switch_chat · 按工作區、最近記錄或封存找聊天\n/switch_model · 為目前聊天換模型\n/switch_reasoning · 選擇目前聊天的推理等級\n/history more · 查看更早的聊天記錄",
+		LangJapanese:           "/switch_chat · ワークスペースや最近・アーカイブ済みのチャットを探す\n/switch_model · このチャットのモデルを変更\n/switch_reasoning · 推論レベルを選ぶ\n/history more · 古い履歴を見る",
+		LangSpanish:            "/switch_chat · Busca en espacios, chats recientes y archivados\n/switch_model · Cambia el modelo de este chat\n/switch_reasoning · Elige el esfuerzo de razonamiento\n/history more · Lee el historial anterior",
+	},
+	MsgSharedMenuExpired: {
+		LangEnglish: "The menu expired. Open it again to choose an option.", LangChinese: "菜单已过期，请重新打开后选择。",
+		LangTraditionalChinese: "選單已過期，請重新開啟後選擇。", LangJapanese: "メニューの期限が切れました。開き直して選択してください。", LangSpanish: "El menú caducó. Ábrelo de nuevo para elegir una opción.",
+	},
+	MsgSharedReasoningShortcut: {
+		LangEnglish: "Send /switch_reasoning to choose a reasoning effort.", LangChinese: "发 /switch_reasoning 选择推理档位。",
+		LangTraditionalChinese: "發 /switch_reasoning 選擇推理等級。", LangJapanese: "/switch_reasoning で推論レベルを選べます。", LangSpanish: "Envía /switch_reasoning para elegir el esfuerzo de razonamiento.",
+	},
+	MsgSharedReasoningUnavailable: {
+		LangEnglish: "Codex could not read the reasoning options for this model.", LangChinese: "暂时读不到这个模型的推理档位，请稍后重试。",
+		LangTraditionalChinese: "暫時讀不到這個模型的推理等級，請稍後重試。", LangJapanese: "このモデルの推論レベルを取得できませんでした。", LangSpanish: "No se pudieron consultar las opciones de razonamiento de este modelo.",
+	},
+	MsgSharedReasoningNoChoices: {
+		LangEnglish: "This model uses a fixed reasoning setting.", LangChinese: "这个模型使用固定的推理设置。",
+		LangTraditionalChinese: "這個模型使用固定的推理設定。", LangJapanese: "このモデルの推論設定は固定されています。", LangSpanish: "Este modelo usa un ajuste de razonamiento fijo.",
+	},
+	MsgSharedReasoningCurrent: {
+		LangEnglish: "Reasoning effort for this chat · %s", LangChinese: "当前聊天推理档位 · %s",
+		LangTraditionalChinese: "目前聊天推理等級 · %s", LangJapanese: "このチャットの推論レベル · %s", LangSpanish: "Esfuerzo de razonamiento de este chat · %s",
+	},
+	MsgSharedReasoningDefault: {
+		LangEnglish: "This chat follows the Codex default reasoning effort.", LangChinese: "当前聊天跟随 Codex 的默认推理档位。",
+		LangTraditionalChinese: "目前聊天跟隨 Codex 的預設推理等級。", LangJapanese: "このチャットは Codex の既定の推論レベルを使います。", LangSpanish: "Este chat usa el esfuerzo de razonamiento predeterminado de Codex.",
+	},
+	MsgSharedReasoningControl: {
+		LangEnglish: "Reply with a number or effort. Use default to reset, or cancel to close.", LangChinese: "回复编号或档位名。回复「默认」恢复默认档位，回复「取消」退出。",
+		LangTraditionalChinese: "回覆編號或等級名稱。回覆「預設」恢復預設等級，回覆「取消」離開。", LangJapanese: "番号かレベル名を返信。既定値へ戻すには default、終了するには cancel。", LangSpanish: "Responde con un número o nivel. Usa default para restablecer o cancel para salir.",
+	},
+	MsgSharedReasoningInvalid: {
+		LangEnglish: "Choose a reasoning effort listed for this model.", LangChinese: "请选择该模型支持的推理档位。",
+		LangTraditionalChinese: "請選擇該模型支援的推理等級。", LangJapanese: "このモデルの一覧から推論レベルを選んでください。", LangSpanish: "Elige un esfuerzo de razonamiento de la lista de este modelo.",
+	},
+	MsgSharedReasoningChanged: {
+		LangEnglish: "The next turn in this chat will use %s reasoning.", LangChinese: "这条聊天从下一轮开始使用 %s 推理档位。",
+		LangTraditionalChinese: "這條聊天從下一輪開始使用 %s 推理等級。", LangJapanese: "このチャットの次のターンは推論レベル %s を使います。", LangSpanish: "El siguiente turno de este chat usará el razonamiento %s.",
+	},
+	MsgSharedReasoningResetForModel: {
+		LangEnglish: "Reasoning effort now follows the new model's default.", LangChinese: "推理档位已恢复为新模型的默认设置。",
+		LangTraditionalChinese: "推理等級已恢復為新模型的預設設定。", LangJapanese: "推論レベルは新しいモデルの既定値に戻りました。", LangSpanish: "El esfuerzo de razonamiento sigue el valor predeterminado del nuevo modelo.",
+	},
+	MsgSharedUnavailable: {
+		LangEnglish: "Shared Codex chats are unavailable for this connection.", LangChinese: "这条连接暂不可使用 Codex 共享聊天。",
+		LangTraditionalChinese: "這條連線暫不可使用 Codex 共享聊天。", LangJapanese: "この接続では Codex の共有チャットを利用できません。", LangSpanish: "Los chats compartidos de Codex no están disponibles en esta conexión.",
+	},
+	MsgSharedChatHome: {
+		LangEnglish:            "Which Codex chat?\n1. Workspaces\n2. Recent chats\n3. Archived chats\nReply with a number, a title keyword, or cancel.",
+		LangChinese:            "想切到哪个 Codex 聊天？\n1. 按工作区查找\n2. 最近聊天\n3. 归档聊天\n回复编号或标题关键词，回复「取消」退出。",
+		LangTraditionalChinese: "想切到哪個 Codex 聊天？\n1. 按工作區查找\n2. 最近聊天\n3. 封存聊天\n回覆編號或標題關鍵字，回覆「取消」離開。",
+		LangJapanese:           "どの Codex チャットに切り替えますか？\n1. ワークスペース\n2. 最近のチャット\n3. アーカイブ済み\n番号、タイトルの語句、または cancel を返信してください。",
+		LangSpanish:            "¿A qué chat de Codex quieres cambiar?\n1. Espacios de trabajo\n2. Chats recientes\n3. Chats archivados\nResponde con un número, una palabra del título o cancel.",
+	},
+	MsgSharedHosts: {
+		LangEnglish: "Choose a Codex host", LangChinese: "选择 Codex 主机", LangTraditionalChinese: "選擇 Codex 主機",
+		LangJapanese: "Codex のホストを選ぶ", LangSpanish: "Elige un equipo de Codex",
+	},
+	MsgSharedHostControl: {
+		LangEnglish: "Reply with a number, or cancel.", LangChinese: "回复编号选择，或回复「取消」。", LangTraditionalChinese: "回覆編號選擇，或回覆「取消」。",
+		LangJapanese: "番号または cancel を返信してください。", LangSpanish: "Responde con un número o cancel.",
+	},
+	MsgSharedLocalHost: {
+		LangEnglish: "Local host", LangChinese: "本机", LangTraditionalChinese: "本機", LangJapanese: "この端末", LangSpanish: "Equipo local",
+	},
+	MsgSharedHostUnavailable: {
+		LangEnglish: "This host is unavailable. Choose a host with /switch_chat.", LangChinese: "这台主机暂不可用，发 /switch_chat 重新选择。", LangTraditionalChinese: "這台主機暫不可用，傳送 /switch_chat 重新選擇。",
+		LangJapanese: "このホストを利用できません。/switch_chat で選び直してください。", LangSpanish: "Este equipo no está disponible. Elige uno con /switch_chat.",
+	},
+	MsgSharedRemoteText: {
+		LangEnglish: "Send text to continue on this remote host.", LangChinese: "这台远程主机支持文字续聊，请发送文字。", LangTraditionalChinese: "這台遠端主機支援文字續聊，請傳送文字。",
+		LangJapanese: "このリモートホストで続けるにはテキストを送信してください。", LangSpanish: "Envía texto para continuar en este equipo remoto.",
+	},
+	MsgSharedLiveStatus: {
+		LangEnglish: "%s · %d queued", LangChinese: "%s · 待处理 %d 条", LangTraditionalChinese: "%s · 待處理 %d 則",
+		LangJapanese: "%s · 待機中 %d 件", LangSpanish: "%s · %d en cola",
+	},
+	MsgSharedLiveRunning: {
+		LangEnglish: "Processing", LangChinese: "处理中", LangTraditionalChinese: "處理中", LangJapanese: "処理中", LangSpanish: "Procesando",
+	},
+	MsgSharedLiveIdle: {
+		LangEnglish: "Idle", LangChinese: "空闲", LangTraditionalChinese: "閒置", LangJapanese: "待機中", LangSpanish: "En espera",
+	},
+	MsgSharedLivePending: {
+		LangEnglish: "Queued", LangChinese: "等待处理", LangTraditionalChinese: "等待處理", LangJapanese: "順番待ち", LangSpanish: "En cola",
+	},
+	MsgSharedLiveWaitingApproval: {
+		LangEnglish: "Waiting for approval in Codex", LangChinese: "等待在 Codex 中确认", LangTraditionalChinese: "等待在 Codex 中確認",
+		LangJapanese: "Codex での承認待ち", LangSpanish: "Esperando aprobación en Codex",
+	},
+	MsgSharedLiveWaitingInput: {
+		LangEnglish: "Waiting for your input in Codex", LangChinese: "等待你在 Codex 中补充信息", LangTraditionalChinese: "等待你在 Codex 中補充資訊",
+		LangJapanese: "Codex での入力待ち", LangSpanish: "Esperando tus indicaciones en Codex",
+	},
+	MsgSharedLiveCompleted: {
+		LangEnglish: "Completed", LangChinese: "处理完毕", LangTraditionalChinese: "處理完成", LangJapanese: "処理完了", LangSpanish: "Completado",
+	},
+	MsgSharedLiveFailed: {
+		LangEnglish: "Turn failed", LangChinese: "处理失败", LangTraditionalChinese: "處理失敗", LangJapanese: "ターン失敗", LangSpanish: "El turno falló",
+	},
+	MsgSharedLiveInterrupted: {
+		LangEnglish: "Turn interrupted", LangChinese: "处理已中止", LangTraditionalChinese: "處理已中止",
+		LangJapanese: "処理を中断しました", LangSpanish: "Turno interrumpido",
+	},
+	MsgSharedLiveUnavailable: {
+		LangEnglish: "Codex status is temporarily unavailable.", LangChinese: "暂时读不到 Codex 状态。", LangTraditionalChinese: "暫時讀不到 Codex 狀態。",
+		LangJapanese: "現在 Codex の状態を確認できません。", LangSpanish: "El estado de Codex no está disponible en este momento.",
+	},
+	MsgSharedLiveNotice: {
+		LangEnglish: "「%s」 %s", LangChinese: "「%s」%s", LangTraditionalChinese: "「%s」%s", LangJapanese: "「%s」%s", LangSpanish: "«%s» · %s",
+	},
+	MsgSharedLiveQueued: {
+		LangEnglish: "Queued · position %d", LangChinese: "已排队 · 第 %d 条", LangTraditionalChinese: "已排隊 · 第 %d 則",
+		LangJapanese: "待機列に追加しました · %d 番目", LangSpanish: "En cola · posición %d",
+	},
+	MsgSharedLiveSubmitted: {
+		LangEnglish: "Submitted to Codex.", LangChinese: "已提交给 Codex。", LangTraditionalChinese: "已提交給 Codex。",
+		LangJapanese: "Codex に送信しました。", LangSpanish: "Enviado a Codex.",
+	},
+	MsgSharedLiveAccepted: {
+		LangEnglish: "Codex accepted the message. Check /status for the queue.", LangChinese: "Codex 已收到消息，可发 /status 查看队列。",
+		LangTraditionalChinese: "Codex 已收到訊息，可傳送 /status 查看佇列。", LangJapanese: "Codex が受け付けました。/status で待機列を確認できます。",
+		LangSpanish: "Codex recibió el mensaje. Consulta la cola con /status.",
+	},
+	MsgSharedLiveInserted: {
+		LangEnglish: "Added to the current turn.", LangChinese: "已补给正在处理的这一轮。", LangTraditionalChinese: "已補給正在處理的這一輪。",
+		LangJapanese: "進行中のターンに追記しました。", LangSpanish: "Añadido al turno actual.",
+	},
+	MsgSharedLiveNoTurn: {
+		LangEnglish: "There is no active turn to add this to. Send plain text to start a turn.", LangChinese: "当前没有可插入的运行轮次。直接发正文即可开启新一轮。",
+		LangTraditionalChinese: "目前沒有可插入的執行輪次。直接傳送正文即可開啟新一輪。", LangJapanese: "追記できる進行中のターンがありません。本文を送ると新しいターンが始まります。",
+		LangSpanish: "No hay un turno activo. Envía el texto para empezar un turno.",
+	},
+	MsgSharedLiveInsertUsage: {
+		LangEnglish: "Add the message text after 插入：.", LangChinese: "请在「插入：」后面加上要补充的内容。", LangTraditionalChinese: "請在「插入：」後面加上要補充的內容。",
+		LangJapanese: "「插入：」の後に追記する内容を入力してください。", LangSpanish: "Escribe el contenido que quieres añadir después de 插入：.",
+	},
+	MsgSharedLiveUnconfirmed: {
+		LangEnglish:            "Codex did not confirm this message. Check /status and /history before resending.",
+		LangChinese:            "还没收到 Codex 对这条消息的确认。请先查看 /status 和 /history，再决定是否重发。",
+		LangTraditionalChinese: "還沒收到 Codex 對這則訊息的確認。請先查看 /status 和 /history，再決定是否重傳。",
+		LangJapanese:           "Codex からこのメッセージの確認が届いていません。再送前に /status と /history を確認してください。",
+		LangSpanish:            "Codex no confirmó este mensaje. Revisa /status y /history antes de reenviarlo.",
+	},
+	MsgSharedLivePreferenceFailed: {
+		LangEnglish: "Codex could not apply the preference. Try again shortly.", LangChinese: "Codex 暂时无法应用这项设置，请稍后重试。",
+		LangTraditionalChinese: "Codex 暫時無法套用這項設定，請稍後重試。", LangJapanese: "Codex が設定を適用できませんでした。少し待って再試行してください。",
+		LangSpanish: "Codex no pudo aplicar el ajuste. Vuelve a intentarlo en breve.",
+	},
+	MsgSharedLiveProgress: {
+		LangEnglish: "「%s」 Progress · %s.", LangChinese: "「%s」进展 · %s。", LangTraditionalChinese: "「%s」進度 · %s。",
+		LangJapanese: "「%s」進捗 · %s。", LangSpanish: "«%s» Avance · %s.",
+	},
+	MsgSharedLiveProgressCommands: {
+		LangEnglish: "%d commands ran", LangChinese: "已运行 %d 项命令", LangTraditionalChinese: "已執行 %d 項指令",
+		LangJapanese: "コマンド %d 件を実行済み", LangSpanish: "%d comandos ejecutados",
+	},
+	MsgSharedLiveProgressSearches: {
+		LangEnglish: "%d searches performed", LangChinese: "已搜索 %d 次", LangTraditionalChinese: "已搜尋 %d 次",
+		LangJapanese: "検索 %d 件を実行済み", LangSpanish: "%d búsquedas completadas",
+	},
+	MsgSharedLiveProgressEdits: {
+		LangEnglish: "%d edits applied", LangChinese: "已完成 %d 项文件修改", LangTraditionalChinese: "已完成 %d 項檔案修改",
+		LangJapanese: "ファイル変更 %d 件を適用済み", LangSpanish: "%d cambios aplicados",
+	},
+	MsgSharedLiveProgressTools: {
+		LangEnglish: "%d tool calls ended", LangChinese: "已结束 %d 次工具调用", LangTraditionalChinese: "已結束 %d 次工具呼叫",
+		LangJapanese: "ツール呼び出し %d 件が終了", LangSpanish: "%d llamadas a herramientas terminadas",
+	},
+	MsgSharedCancelled: {
+		LangEnglish: "Menu closed.", LangChinese: "菜单已关闭。", LangTraditionalChinese: "選單已關閉。", LangJapanese: "メニューを閉じました。", LangSpanish: "Menú cerrado.",
+	},
+	MsgSharedWorkspaces: {
+		LangEnglish: "Select a workspace", LangChinese: "选择工作区", LangTraditionalChinese: "選擇工作區", LangJapanese: "ワークスペースを選ぶ", LangSpanish: "Elige un espacio de trabajo",
+	},
+	MsgSharedChats: {
+		LangEnglish: "Select a Codex chat", LangChinese: "选择 Codex 聊天", LangTraditionalChinese: "選擇 Codex 聊天", LangJapanese: "Codex チャットを選ぶ", LangSpanish: "Elige un chat de Codex",
+	},
+	MsgSharedNoChats: {
+		LangEnglish: "No matching chats.", LangChinese: "没有找到匹配的聊天。", LangTraditionalChinese: "找不到相符的聊天。", LangJapanese: "一致するチャットがありません。", LangSpanish: "No hay chats que coincidan.",
+	},
+	MsgSharedNext: {
+		LangEnglish: "Reply next for more.", LangChinese: "回复「下一页」查看更多。", LangTraditionalChinese: "回覆「下一頁」查看更多。", LangJapanese: "続きを見るには next を返信。", LangSpanish: "Responde next para ver más.",
+	},
+	MsgSharedControl: {
+		LangEnglish: "Reply with a number or a title keyword. Use back or cancel to leave.", LangChinese: "回复编号或标题关键词，也可以回复「返回」或「取消」。",
+		LangTraditionalChinese: "回覆編號或標題關鍵字，也可以回覆「返回」或「取消」。", LangJapanese: "番号またはタイトルの語句を返信。戻るには back、終了するには cancel。", LangSpanish: "Responde con un número o una palabra del título. Usa back o cancel para salir.",
+	},
+	MsgSharedNewHint: {
+		LangEnglish: "Reply new to start a chat here.", LangChinese: "回复「新建」在这个工作区开一条聊天。", LangTraditionalChinese: "回覆「新建」在這個工作區開一條聊天。", LangJapanese: "ここで新しく始めるには new を返信。", LangSpanish: "Responde new para empezar un chat aquí.",
+	},
+	MsgSharedUntitled: {
+		LangEnglish: "Untitled chat", LangChinese: "未命名聊天", LangTraditionalChinese: "未命名聊天", LangJapanese: "無題のチャット", LangSpanish: "Chat sin título",
+	},
+	MsgSharedChooseNumber: {
+		LangEnglish: "Choose a number from the current page.", LangChinese: "请选择当前页里显示的编号。", LangTraditionalChinese: "請選擇目前頁面顯示的編號。", LangJapanese: "現在のページにある番号を選んでください。", LangSpanish: "Elige un número de esta página.",
+	},
+	MsgSharedNoMore: {
+		LangEnglish: "There are no more results.", LangChinese: "已经到最后一页。", LangTraditionalChinese: "已經到最後一頁。", LangJapanese: "最後のページです。", LangSpanish: "No hay más resultados.",
+	},
+	MsgSharedArchived: {
+		LangEnglish: "Viewing archived history for %s.", LangChinese: "正在查看已归档聊天「%s」的历史。", LangTraditionalChinese: "正在查看已封存聊天「%s」的歷史。", LangJapanese: "アーカイブ済みの「%s」の履歴を表示します。", LangSpanish: "Mostrando el historial archivado de %s.",
+	},
+	MsgSharedInvalidDir: {
+		LangEnglish: "This chat's original directory is unavailable. You can still browse the history.", LangChinese: "原工作目录目前不可用，可以继续查看历史。",
+		LangTraditionalChinese: "原工作目錄目前無法使用，可以繼續查看歷史。", LangJapanese: "元のディレクトリを利用できません。履歴は引き続き閲覧できます。", LangSpanish: "La carpeta original no está disponible. El historial sigue accesible.",
+	},
+	MsgSharedBusy: {
+		LangEnglish: "This chat is in use. Try again when the current turn has finished.", LangChinese: "这条聊天正在处理中，等当前一轮结束后重试。",
+		LangTraditionalChinese: "這條聊天正在處理中，等當前一輪結束後重試。", LangJapanese: "このチャットは使用中です。現在の処理が終わってからお試しください。", LangSpanish: "El chat está en uso. Vuelve a intentarlo al terminar el turno actual.",
+	},
+	MsgSharedNewReady: {
+		LangEnglish: "Send a message to start a chat in %s.", LangChinese: "已切到工作区「%s」。发一条消息即可开启新聊天。", LangTraditionalChinese: "已切到工作區「%s」。發一條訊息即可開啟新聊天。",
+		LangJapanese: "メッセージを送ると「%s」でチャットが始まります。", LangSpanish: "Envía un mensaje para empezar un chat en %s.",
+	},
+	MsgSharedSelected: {
+		LangEnglish: "Switched to %s in %s. Send a message to continue.", LangChinese: "已切到「%s」 · %s。直接发消息即可续聊。",
+		LangTraditionalChinese: "已切到「%s」 · %s。直接發訊息即可續聊。", LangJapanese: "「%s」（%s）に切り替えました。メッセージを送って続けられます。", LangSpanish: "Cambiaste a %s en %s. Envía un mensaje para continuar.",
+	},
+	MsgSharedYou: {LangEnglish: "You", LangChinese: "你", LangTraditionalChinese: "你", LangJapanese: "あなた", LangSpanish: "Tú"},
+	MsgSharedHistoryMore: {
+		LangEnglish: "Send /history more to keep reading.", LangChinese: "发 /history more 继续查看。", LangTraditionalChinese: "發 /history more 繼續查看。", LangJapanese: "続きを見るには /history more を送信。", LangSpanish: "Envía /history more para seguir leyendo.",
+	},
+	MsgSharedHistory: {
+		LangEnglish: "Codex chat history", LangChinese: "Codex 聊天历史", LangTraditionalChinese: "Codex 聊天歷史", LangJapanese: "Codex チャット履歴", LangSpanish: "Historial de Codex",
+	},
+	MsgSharedReadFailed: {
+		LangEnglish: "Codex history could not be read. Try again shortly.", LangChinese: "暂时读不到 Codex 的聊天记录，请稍后重试。",
+		LangTraditionalChinese: "暫時讀不到 Codex 的聊天記錄，請稍後重試。", LangJapanese: "Codex の履歴を読み込めませんでした。しばらくしてからお試しください。", LangSpanish: "No se pudo leer el historial de Codex. Inténtalo de nuevo en breve.",
+	},
+	MsgSharedResumeFailed: {
+		LangEnglish: "Codex could not resume this chat. Select it again before resending.", LangChinese: "Codex 暂时无法续接这条聊天。请重新选择它，再发一次消息。",
+		LangTraditionalChinese: "Codex 暫時無法續接這條聊天。請重新選擇它，再發一次訊息。", LangJapanese: "このチャットを再開できませんでした。再選択してから再送してください。", LangSpanish: "Codex no pudo reanudar el chat. Selecciónalo otra vez antes de reenviar.",
+	},
+	MsgSharedModelDefault: {
+		LangEnglish: "This chat uses the Codex default model.", LangChinese: "当前聊天跟随 Codex 的默认模型。", LangTraditionalChinese: "目前聊天跟隨 Codex 的預設模型。",
+		LangJapanese: "このチャットは Codex の既定モデルを使います。", LangSpanish: "Este chat usa el modelo predeterminado de Codex.",
+	},
+	MsgSharedModelCurrent: {
+		LangEnglish: "Model for this chat · %s", LangChinese: "当前聊天模型 · %s", LangTraditionalChinese: "目前聊天模型 · %s", LangJapanese: "このチャットのモデル · %s", LangSpanish: "Modelo de este chat · %s",
+	},
+	MsgSharedModels: {
+		LangEnglish: "Choose a model for this chat", LangChinese: "为当前聊天选择模型", LangTraditionalChinese: "為目前聊天選擇模型", LangJapanese: "このチャットのモデルを選ぶ", LangSpanish: "Elige un modelo para este chat",
+	},
+	MsgSharedModelControl: {
+		LangEnglish: "Reply with a number or model name. Use default to reset or cancel to close.", LangChinese: "回复编号或模型名。回复「默认」恢复默认模型，回复「取消」退出。",
+		LangTraditionalChinese: "回覆編號或模型名稱。回覆「預設」恢復預設模型，回覆「取消」離開。", LangJapanese: "番号かモデル名を返信。既定値へ戻すには default、終了するには cancel。", LangSpanish: "Responde con un número o modelo. Usa default para restablecer o cancel para salir.",
+	},
+	MsgSharedModelUnknown: {
+		LangEnglish: "Choose a model shown in the list.", LangChinese: "请选择菜单中列出的模型。", LangTraditionalChinese: "請選擇選單中列出的模型。", LangJapanese: "一覧に表示されたモデルを選んでください。", LangSpanish: "Elige un modelo de la lista.",
+	},
+	MsgSharedModelChanged: {
+		LangEnglish: "The next turn in this chat will use %s.", LangChinese: "这条聊天从下一轮开始使用 %s。", LangTraditionalChinese: "這條聊天從下一輪開始使用 %s。",
+		LangJapanese: "このチャットは次のターンから %s を使います。", LangSpanish: "El siguiente turno de este chat usará %s.",
+	},
 	MsgStarting: {
 		LangEnglish:            "⏳ Processing...",
 		LangChinese:            "⏳ 处理中...",

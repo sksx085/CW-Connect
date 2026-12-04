@@ -1,0 +1,48 @@
+package core
+
+import (
+	"context"
+	"errors"
+)
+
+var ErrSharedLiveNoActiveTurn = errors.New("no active Codex turn")
+
+// SharedLiveChatAgent uses the daemon that owns the desktop turn.
+type SharedLiveChatAgent interface {
+	SharedLiveEnabled() bool
+	ReadSharedLive(context.Context, string) (SharedLiveSnapshot, error)
+	WatchSharedLive(context.Context, string, func(SharedLiveSnapshot) bool) error
+	SubmitSharedLive(context.Context, string, SharedChatSettings, SharedLiveInput) (SharedLiveSubmission, error)
+	SetSharedLivePreferences(context.Context, string, SharedChatSettings, bool, bool) error
+	SharedLiveReply(context.Context, string, string) (string, error)
+}
+
+type SharedLiveSnapshot struct {
+	Status      string
+	WaitingFor  []string
+	Pending     int
+	RecentTurns []SharedLiveTurn // newest first
+}
+
+type SharedLiveTurn struct {
+	ID       string
+	Status   string
+	Progress SharedLiveProgress
+}
+
+type SharedLiveProgress struct {
+	Commands, Searches, Edits, ExternalTools int
+	Note                                     string
+}
+
+type SharedLiveInput struct {
+	ID, Text string
+	Insert   bool
+	Images   []ImageAttachment
+	Files    []FileAttachment
+}
+
+type SharedLiveSubmission struct {
+	ThreadID string
+	Position int // one-based while queued, zero if dispatched, -1 if not known
+}

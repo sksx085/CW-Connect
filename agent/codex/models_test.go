@@ -57,6 +57,22 @@ func TestAvailableModels_NativeListOverridesStaleCacheAndGenericAPI(t *testing.T
 	}
 }
 
+func TestSharedReasoningUsesConfiguredDefaultsAndModelCapabilities(t *testing.T) {
+	a := nativeModelTestAgent(t, "reasoning")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	actual, err := a.SharedChatReasoning(ctx, "")
+	want := core.SharedReasoningOptions{Model: "large-model", Default: "max", Efforts: []string{"low", "max", "ultra"}}
+	if err != nil || !reflect.DeepEqual(actual, want) {
+		t.Fatalf("default model reasoning = %+v, %v; want %+v", actual, err, want)
+	}
+	actual, err = a.SharedChatReasoning(ctx, "small-model")
+	want = core.SharedReasoningOptions{Model: "small-model", Default: "medium", Efforts: []string{"low", "medium"}}
+	if err != nil || !reflect.DeepEqual(actual, want) {
+		t.Fatalf("small model reasoning = %+v, %v; want %+v", actual, err, want)
+	}
+}
+
 func TestAvailableModels_ExplicitProviderModelsOverrideNativeCatalog(t *testing.T) {
 	a := nativeModelTestAgent(t, "unexpected")
 	a.activeIdx = 0
@@ -151,11 +167,23 @@ func TestNativeModelsCLIProcess(t *testing.T) {
 		case "initialized":
 			initialized = true
 			continue
+		case "config/read":
+			if !initialized || scenario != "reasoning" {
+				os.Exit(38)
+			}
+			result = map[string]any{"config": map[string]any{"model": "large-model", "model_reasoning_effort": "max"}}
 		case "model/list":
-			if !initialized || req.Params.IncludeHidden {
+			if !initialized || (req.Params.IncludeHidden && scenario != "reasoning") {
 				os.Exit(33)
 			}
 			switch scenario {
+			case "reasoning":
+				_ = json.Unmarshal([]byte(`{"data":[
+					{"model":"large-model","isDefault":true,"defaultReasoningEffort":"low",
+					 "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"max"},{"reasoningEffort":"ultra"}]},
+					{"model":"small-model","defaultReasoningEffort":"medium",
+					 "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]}
+				]}`), &result)
 			case "unsupported":
 				_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "unsupported"}})
 				continue

@@ -359,6 +359,8 @@ type Engine struct {
 	agent                 Agent
 	platforms             []Platform
 	sessions              *SessionManager
+	sharedChatMenus       sync.Map // session key -> *sharedChatMenu
+	sharedLiveWatches     sync.Map // sharedLiveWatchKey -> *sharedLiveWatch
 	ctx                   context.Context
 	cancel                context.CancelFunc
 	i18n                  *I18n
@@ -559,6 +561,7 @@ type queuedMessage struct {
 // interactiveState tracks a running interactive agent session and its permission state.
 type interactiveState struct {
 	agentSession AgentSession
+	startError   MsgKey
 	// busySession is the core.Session whose busy lock guards the in-flight
 	// turn. Set by getOrCreateInteractiveStateWith so /stop can release the
 	// lock after tearing the turn down (#1830).
@@ -1228,6 +1231,7 @@ func resolveDisabledCmds(cmds []string) map[string]bool {
 			for _, bc := range builtinCommands {
 				m[bc.id] = true
 			}
+			m["switch_chat"], m["switch_model"], m["switch_reasoning"] = true, true, true
 			return m
 		}
 		if id := matchPrefix(c, builtinCommands); id != "" {
@@ -3239,8 +3243,17 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	if e.handlePendingProviderAdd(p, msg, content, interactiveKey) {
 		return
 	}
+	if _, insert := sharedInsertPrefix(content); insert && e.handleSharedLiveMessage(p, msg, content) {
+		return
+	}
+	if e.handleSharedMenuReply(p, msg, content) {
+		return
+	}
 
 	if e.discardStaleUserMessageIfNeeded(interactiveKey, msg) {
+		return
+	}
+	if e.handleSharedLiveMessage(p, msg, content) {
 		return
 	}
 
@@ -3422,7 +3435,13 @@ func (e *Engine) maybeAutoResetSessionOnIdle(p Platform, msg *Message, sessions 
 	// still locked — the caller assumes the session it passed in stays
 	// locked when we return nil. Releasing first allowed concurrent turns
 	// on one session. Generation counters (#1838) are used for the unlock.
-	newSession := sessions.NewSession(msg.SessionKey, "")
+	var newSession *Session
+	settings := session.sharedChatSettings()
+	if settings.Host == "" {
+		newSession = sessions.NewSession(msg.SessionKey, "")
+	} else {
+		newSession = sessions.newSharedChat(msg.SessionKey, "", settings.WorkDir, settings.Host)
+	}
 	newGen, ok := newSession.TryLock()
 	if !ok {
 		slog.Error("failed to lock new session after idle auto-reset; keeping the current session locked",
@@ -4112,18 +4131,32 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	turnStart := time.Now()
 
 	e.i18n.DetectAndSet(msg.Content)
-	session.AddHistory("user", msg.Content)
-	// Persist user message immediately so crashes between user input and
-	// assistant reply don't lose it (the assistant-side Save below depends
-	// on the turn completing without a process crash).
-	sessions.Save()
+	shared, sharing := e.sharedWorkflow(p, msg.UserID)
+	host := session.sharedChatSettings().Host
+	if host != "" {
+		var configured bool
+		shared, configured = sharedChatHost(shared, host)
+		if !configured {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedHostUnavailable))
+			return
+		}
+		if len(msg.Images)+len(msg.Files) > 0 {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedRemoteText))
+			return
+		}
+	}
+	if !sharing {
+		shared = nil
+		session.AddHistory("user", msg.Content)
+		sessions.Save()
+	}
 
 	// Use the agent override when available (multi-workspace mode)
 	var agentOverride Agent
 	if agent != e.agent {
 		agentOverride = agent
 	}
-	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey)
+	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, shared)
 
 	// Set workspaceDir on the state for idle reaper identification
 	if workspaceDir != "" {
@@ -4148,8 +4181,16 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	defer stopRecallMonitor()
 
 	if state.agentSession == nil {
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgFailedToStartAgentSession))
+		key := state.startError
+		if key == "" {
+			key = MsgFailedToStartAgentSession
+		}
+		e.reply(p, msg.ReplyCtx, e.i18n.T(key))
 		return
+	}
+	if shared != nil {
+		session.AddHistory("user", msg.Content)
+		sessions.Save()
 	}
 	e.cancelAgentSessionIdleClose(state)
 
@@ -4242,6 +4283,11 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// leave a scheduled timer running across drain.
 	state.mu.Lock()
 	alive := state.agentSession != nil && state.agentSession.Alive() && !state.stopped && !state.eventsNeedResync
+	if alive && shared != nil {
+		// Release the native writer as soon as the reply and queued turns finish.
+		state.restartAfterTurn = true
+		alive = false
+	}
 	state.mu.Unlock()
 	if alive {
 		e.startUnsolicitedReader(state, session, sessions, interactiveKey, workspaceDir)
@@ -4406,7 +4452,10 @@ func adoptPendingFromPlaceholder(existing, newState *interactiveState) {
 
 // When agentOverride is non-nil it is used instead of e.agent to start the session.
 // ccSessionKey, when non-empty, is used for CC_SESSION_KEY env injection; otherwise sessionKey is used.
-func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, replyCtx any, session *Session, sessions *SessionManager, agentOverride Agent, ccSessionKey string) *interactiveState {
+func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, replyCtx any, session *Session, sessions *SessionManager, agentOverride Agent, ccSessionKey string, sharedAgent ...SharedChatAgent) *interactiveState {
+	if session.sharedChatSettings().Host != "" && (len(sharedAgent) == 0 || sharedAgent[0] == nil) {
+		return &interactiveState{platform: p, replyCtx: replyCtx, agent: e.agent, startError: MsgSharedHostUnavailable}
+	}
 	// /stop removes the state from the map immediately but tears the process
 	// down in the background. Wait that teardown out *before* taking the lock:
 	// spawning now would start a second process on the same agent session ID
@@ -4430,6 +4479,11 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		// If wantID is empty (/new, cleared session) but the process already has
 		// a concrete ID, reusing would keep --resume context — recycle (#238).
 		needRecycle := currentID != "" && (wantID == "" || wantID != currentID)
+		if len(sharedAgent) > 0 && sharedAgent[0] != nil {
+			state.mu.Lock()
+			needRecycle = needRecycle || (state.busySession != nil && state.busySession.ID != session.ID)
+			state.mu.Unlock()
+		}
 		if !needRecycle {
 			state.mu.Lock()
 			state.busySession = session
@@ -4516,12 +4570,16 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	// is unbound, force a fresh start instead of attaching to whichever CLI
 	// conversation happens to be "latest" in this workspace.
 	startSessionID := session.GetAgentSessionID()
+	var shared SharedChatAgent
+	if len(sharedAgent) > 0 {
+		shared = sharedAgent[0]
+	}
 	// Cross-project session leakage guard (issue #599): if a session ID was
 	// inherited from a different project's workspace (e.g. another
 	// cc-connect project that happens to share a Session row), the agent
 	// can detect the mismatch and we should clear the ID rather than
 	// resume a conversation that has nothing to do with this project.
-	if startSessionID != "" {
+	if startSessionID != "" && shared == nil {
 		if validator, ok := agent.(SessionIDValidator); ok && !validator.ValidateSessionID(e.ctx, startSessionID) {
 			slog.Warn("session ID does not belong to this project, clearing it",
 				"session_key", sessionKey, "invalid_session_id", startSessionID)
@@ -4534,7 +4592,8 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	// (close reported a kill failure, timed out, or we gave up waiting for it).
 	// Starting fresh loses this conversation's history, but resuming would put
 	// two live agents on one transcript — both replying, both calling tools.
-	if startSessionID != "" && (!closeSettled || e.consumeUnsafeResume(sessionKey)) {
+	unsafeResume := startSessionID != "" && (!closeSettled || e.consumeUnsafeResume(sessionKey))
+	if unsafeResume && shared == nil {
 		slog.Warn("previous agent process not confirmed dead, starting a fresh session instead of resuming",
 			"session_key", sessionKey, "abandoned_session_id", startSessionID)
 		session.SetAgentSessionID("", agent.Name())
@@ -4545,11 +4604,20 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 
 	isResume := startSessionID != ""
 	startAt := time.Now()
-	agentSession, err := agent.StartSession(e.ctx, startSessionID)
+	var agentSession AgentSession
+	var err error
+	switch {
+	case shared != nil && unsafeResume:
+		err = fmt.Errorf("previous shared chat writer is closing")
+	case shared != nil:
+		agentSession, err = shared.StartSharedChat(e.ctx, startSessionID, session.sharedChatSettings())
+	default:
+		agentSession, err = agent.StartSession(e.ctx, startSessionID)
+	}
 	startElapsed := time.Since(startAt)
 	if err != nil {
 		// If resume/continue failed, try a fresh session as fallback.
-		if startSessionID != "" {
+		if startSessionID != "" && shared == nil {
 			slog.Error("session resume failed, falling back to fresh session",
 				"session_key", sessionKey, "failed_session_id", startSessionID,
 				"error", err, "elapsed", startElapsed)
@@ -4574,6 +4642,13 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 				Error:      fmt.Sprintf("failed to start session: %v", err),
 			})
 			newState := &interactiveState{platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true, busySession: session}
+			if startSessionID != "" && shared != nil {
+				newState.startError = MsgSharedResumeFailed
+				detail := strings.ToLower(err.Error())
+				if strings.Contains(detail, "writer") || strings.Contains(detail, "thread-store conflict") {
+					newState.startError = MsgSharedBusy
+				}
+			}
 			adoptPendingFromPlaceholder(e.interactiveStates[sessionKey], newState)
 			state = newState
 			e.interactiveStates[sessionKey] = state
@@ -7064,7 +7139,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			// session lock still keeps new turns off the old process.
 			state.restartAfterTurn = false
 			state.mu.Unlock()
-			slog.Info("applying model switch deferred until turn completion", "session", sessionKey)
+			slog.Debug("closing idle agent session after turn", "session", sessionKey)
 			e.cleanupInteractiveState(sessionKey, state)
 			continue
 		}
@@ -7303,23 +7378,22 @@ func splitCommandArgs(s string) []string {
 
 func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 	parts := splitCommandArgs(raw)
+	if len(parts) == 0 {
+		return false
+	}
 	cmd := strings.ToLower(strings.TrimPrefix(parts[0], "/"))
 	args := parts[1:]
 
 	cmdID := matchPrefix(cmd, builtinCommands)
 
-	// Resolve effective disabled commands: role-based if available, else project-level
-	e.userRolesMu.RLock()
-	disabledCmds := e.disabledCmds
-	urm := e.userRoles
-	e.userRolesMu.RUnlock()
-	if urm != nil {
-		if role := urm.ResolveRole(msg.UserID); role != nil {
-			disabledCmds = role.DisabledCmds
+	switch cmd {
+	case "switch_chat", "switch_model", "switch_reasoning":
+		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
+			cmdID = cmd
 		}
 	}
 
-	if cmdID != "" && disabledCmds[cmdID] {
+	if cmdID != "" && e.commandDisabledFor(msg.UserID, cmdID) {
 		slog.Info("audit: command_blocked",
 			"user_id", msg.UserID, "platform", msg.Platform,
 			"project", e.name, "command", cmdID, "reason", "disabled")
@@ -7348,16 +7422,28 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdList(p, msg, args)
 	case "switch":
 		e.cmdSwitch(p, msg, args)
+	case "switch_chat":
+		e.cmdSharedChat(p, msg, args)
+	case "switch_model":
+		e.cmdSharedModel(p, msg, args)
+	case "switch_reasoning":
+		e.cmdSharedReasoning(p, msg, args)
 	case "name":
 		e.cmdName(p, msg, args)
 	case "current":
 		e.cmdCurrent(p, msg)
 	case "status":
-		e.cmdStatus(p, msg)
+		if live, session, ok := e.activeSharedLive(p, msg); ok {
+			e.showSharedLiveStatus(p, msg, session, live)
+		} else {
+			e.cmdStatus(p, msg)
+		}
 	case "usage":
 		e.cmdUsage(p, msg)
 	case "history":
-		e.cmdHistory(p, msg, args)
+		if !e.cmdSharedHistory(p, msg, args) {
+			e.cmdHistory(p, msg, args)
+		}
 	case "allow":
 		e.cmdAllow(p, msg, args)
 	case "model":
@@ -7437,7 +7523,7 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdPs(p, msg, args)
 	default:
 		if custom, ok := e.commands.Resolve(cmd); ok {
-			if disabledCmds[strings.ToLower(custom.Name)] {
+			if e.commandDisabledFor(msg.UserID, strings.ToLower(custom.Name)) {
 				slog.Info("audit: command_blocked",
 					"user_id", msg.UserID, "platform", msg.Platform,
 					"project", e.name, "command", custom.Name, "reason", "disabled")
@@ -7456,7 +7542,7 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 			return true
 		}
 		if skill := registry.Resolve(cmd); skill != nil {
-			if disabledCmds[strings.ToLower(skill.Name)] {
+			if e.commandDisabledFor(msg.UserID, strings.ToLower(skill.Name)) {
 				slog.Info("audit: command_blocked",
 					"user_id", msg.UserID, "platform", msg.Platform,
 					"project", e.name, "command", skill.Name, "reason", "disabled")
@@ -7721,21 +7807,35 @@ func (e *Engine) cmdNew(p Platform, msg *Message, args []string) {
 		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
 		return
 	}
+	name := strings.Join(args, " ")
+	old := sessions.GetOrCreateActive(msg.SessionKey)
+	if settings := old.sharedChatSettings(); settings.Host != "" {
+		root, _ := e.sharedWorkflow(p, msg.UserID)
+		if _, ok := sharedChatHost(root, settings.Host); !ok {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedHostUnavailable))
+			return
+		}
+		gen, ok := old.TryLock()
+		if !ok {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedBusy))
+			return
+		}
+		defer old.UnlockWithoutUpdate(gen)
+		e.cleanupInteractiveState(interactiveKey)
+		sessions.newSharedChat(msg.SessionKey, name, settings.WorkDir, settings.Host)
+		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSharedNewReady, filepath.Base(settings.WorkDir)))
+		return
+	}
 
 	slog.Info("cmdNew: cleaning up old session", "session_key", msg.SessionKey)
 	e.cleanupInteractiveState(interactiveKey)
 	slog.Info("cmdNew: cleanup done, creating new session", "session_key", msg.SessionKey)
 
 	// Clear old session's agent session ID so it cannot be resumed
-	old := sessions.GetOrCreateActive(msg.SessionKey)
 	old.SetAgentSessionID("", "")
 	old.ClearHistory()
 	sessions.Save()
 
-	name := ""
-	if len(args) > 0 {
-		name = strings.Join(args, " ")
-	}
 	sessions.NewSession(msg.SessionKey, name)
 	if name != "" {
 		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgNewSessionCreatedName), name))
@@ -10154,7 +10254,11 @@ func langDisplayName(lang Language) string {
 
 func (e *Engine) cmdHelp(p Platform, msg *Message) {
 	if !supportsCards(p) {
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgHelp))
+		text := e.i18n.T(MsgHelp)
+		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
+			text = e.i18n.T(MsgSharedHelp) + "\n\n" + text
+		}
+		e.reply(p, msg.ReplyCtx, text)
 		return
 	}
 	e.replyWithCard(p, msg.ReplyCtx, e.renderHelpCard())

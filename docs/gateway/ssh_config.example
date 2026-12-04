@@ -1,0 +1,9 @@
+Host my-mac-mini
+    HostName mac-mini.example.internal
+    HostKeyAlias mac-mini.example.internal
+    User codex-user
+    IdentityFile /absolute/path/to/ssh-private-key
+    UserKnownHostsFile /absolute/path/to/verified-known-hosts
+    IdentitiesOnly yes
+    StrictHostKeyChecking yes
+    ProxyCommand /absolute/path/to/cw-connect-gateway dial --origin https://127.0.0.1:7366 --host mac-mini --token-file /absolute/path/to/gateway.token --ca-file /absolute/path/to/gateway-ca.pem
