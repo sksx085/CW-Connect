@@ -21,7 +21,15 @@ type SharedChatAgent interface {
 
 type SharedChatSettings struct {
 	Host, WorkDir, Model, ReasoningEffort string
+	Permission                            SharedChatPermission
 }
+
+type SharedChatPermission string
+
+const (
+	SharedChatPermissionWorkspace SharedChatPermission = "workspace"
+	SharedChatPermissionReadOnly  SharedChatPermission = "read-only"
+)
 
 // SharedChatHostRouter represents the configured hosts for a shared-chat agent.
 // The empty ID is reserved for the local agent.

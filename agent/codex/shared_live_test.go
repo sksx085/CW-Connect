@@ -95,6 +95,7 @@ func TestSharedLiveQueueKeepsTheOriginalThread(t *testing.T) {
 		resumeError string
 		otherWriter bool
 		wantError   bool
+		permission  core.SharedChatPermission
 		wantCalls   []string
 	}{
 		{
@@ -113,6 +114,21 @@ func TestSharedLiveQueueKeepsTheOriginalThread(t *testing.T) {
 			wantError:   true,
 			wantCalls:   []string{"thread/read", "thread/resume"},
 		},
+		{
+			name:       "resume applies selected permission before dispatch",
+			permission: core.SharedChatPermissionWorkspace,
+			wantCalls: []string{
+				"thread/read", "thread/resume", "thread/settings/update",
+				"thread/settings/update", "thread/queue/add", "thread/queue/list",
+			},
+		},
+		{
+			name:        "another writer cannot apply selected permissions",
+			resumeError: "thread-store conflict: thread fixture already has an active writer",
+			permission:  core.SharedChatPermissionReadOnly,
+			wantError:   true,
+			wantCalls:   []string{"thread/read", "thread/resume"},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := make(chan string, len(tt.wantCalls)+2)
@@ -125,12 +141,24 @@ func TestSharedLiveQueueKeepsTheOriginalThread(t *testing.T) {
 				case "thread/read":
 					return json.RawMessage(`{"thread":{"id":"shared","cwd":"/workspace","status":{"type":"notLoaded"}}}`)
 				case "thread/resume":
+					if tt.permission != "" {
+						sandbox, _ := sharedPermissionSandbox(tt.permission)
+						if !strings.Contains(string(params), `"approvalPolicy":"never"`) ||
+							!strings.Contains(string(params), `"sandbox":"`+sandbox+`"`) {
+							t.Errorf("Resume ignored saved permissions: %s", params)
+						}
+					}
 					if tt.resumeError != "" {
 						return &liveDaemonError{Code: -32600, Message: tt.resumeError}
 					}
 					return json.RawMessage(`{"thread":{"id":"shared","cwd":"/workspace","status":{"type":"idle"}}}`)
 				case "thread/settings/update":
-					if !strings.Contains(string(params), `"effort":"high"`) {
+					if tt.permission != "" && strings.Contains(string(params), `"sandboxPolicy"`) {
+						if !strings.Contains(string(params), `"type":"workspaceWrite"`) ||
+							!strings.Contains(string(params), `"approvalPolicy":"never"`) {
+							t.Errorf("Invalid permissions update: %s", params)
+						}
+					} else if !strings.Contains(string(params), `"effort":"high"`) {
 						t.Errorf("Missing selected reasoning effort: %s", params)
 					}
 					return json.RawMessage(`{}`)
@@ -149,7 +177,7 @@ func TestSharedLiveQueueKeepsTheOriginalThread(t *testing.T) {
 			})
 			a := &Agent{}
 			result, err := a.queueSharedLive(context.Background(), rpc, "shared",
-				core.SharedChatSettings{ReasoningEffort: "high"},
+				core.SharedChatSettings{ReasoningEffort: "high", Permission: tt.permission},
 				core.SharedLiveInput{ID: "wechat-1", Text: "continue here"})
 			if (err != nil) != tt.wantError {
 				t.Fatalf("queueSharedLive error = %v", err)
@@ -165,6 +193,22 @@ func TestSharedLiveQueueKeepsTheOriginalThread(t *testing.T) {
 				t.Fatalf("RPC order = %v, want %v", gotCalls, tt.wantCalls)
 			}
 		})
+	}
+}
+
+func TestSharedLiveNewChatUsesItsSavedPermission(t *testing.T) {
+	rpc := liveTestRPC(t, func(method string, params json.RawMessage) any {
+		if method != "thread/start" || !strings.Contains(string(params), `"approvalPolicy":"never"`) ||
+			!strings.Contains(string(params), `"sandbox":"read-only"`) || strings.Contains(string(params), `"permissions"`) {
+			t.Errorf("Expected the explicit read-only preset to override the agent defaults, got %s %s", method, params)
+		}
+		return json.RawMessage(`{"thread":{"id":"created","cwd":"/workspace","status":{"type":"idle"}}}`)
+	})
+	a := &Agent{mode: "suggest", permissionProfile: "agent-default"}
+	thread, err := a.loadSharedLiveThread(context.Background(), rpc, "",
+		core.SharedChatSettings{WorkDir: "/workspace", Permission: core.SharedChatPermissionReadOnly})
+	if err != nil || thread.ID != "created" {
+		t.Fatalf("start thread = %+v, %v", thread, err)
 	}
 }
 

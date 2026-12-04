@@ -242,6 +242,7 @@ type sharedLiveJourneyAgent struct {
 	updates     map[string]chan SharedLiveSnapshot
 	submissions []SharedLiveInput
 	otherWriter bool
+	permissions map[string]SharedChatPermission
 }
 
 func (*sharedLiveJourneyAgent) SharedLiveEnabled() bool { return true }
@@ -283,6 +284,19 @@ func (*sharedLiveJourneyAgent) SetSharedLivePreferences(context.Context, string,
 	return nil
 }
 
+func (a *sharedLiveJourneyAgent) SetSharedLivePermission(_ context.Context, thread string, permission SharedChatPermission) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.otherWriter {
+		return ErrSharedLivePermissionDeferred
+	}
+	if a.permissions == nil {
+		a.permissions = make(map[string]SharedChatPermission)
+	}
+	a.permissions[thread] = permission
+	return nil
+}
+
 func (*sharedLiveJourneyAgent) SharedLiveReply(_ context.Context, _, turn string) (string, error) {
 	return "Final reply for " + turn, nil
 }
@@ -290,6 +304,7 @@ func (*sharedLiveJourneyAgent) SharedLiveReply(_ context.Context, _, turn string
 func TestCUJ_B13_SharedLiveQueueAndInsertFollowTheOriginalTurn(t *testing.T) {
 	t.Run("SameAppServer", testSharedLivePrimary)
 	t.Run("DifferentAppServer", testSharedLiveOtherWriter)
+	t.Run("SplitImageAndCaption", testSharedLiveImageCaption)
 }
 
 func testSharedLivePrimary(t *testing.T) {
@@ -336,7 +351,7 @@ func testSharedLivePrimary(t *testing.T) {
 	await("Processing · 0 queued")
 	images := []ImageAttachment{{MimeType: "image/png", Data: []byte("image")}}
 	files := []FileAttachment{{FileName: "notes.txt", Data: []byte("notes")}}
-	sendMedia("", images, files)
+	sendMedia("Review the attached materials", images, files)
 	await("Queued · position 1")
 	send("插入：a supplement")
 	await("Added to the current turn")
@@ -373,6 +388,129 @@ func testSharedLivePrimary(t *testing.T) {
 	if count := strings.Count(strings.Join(p.getSent(), "\n"), "Final reply for desktop-turn"); count != 1 {
 		t.Fatalf("The desktop completion was delivered %d times", count)
 	}
+}
+
+func testSharedLiveImageCaption(t *testing.T) {
+	dir := t.TempDir()
+	agent := &sharedLiveJourneyAgent{
+		sharedJourneyAgent: &sharedJourneyAgent{dir: dir, chats: []SharedChat{
+			{ID: "photos", Title: "Photos", WorkDir: dir},
+			{ID: "elsewhere", Title: "Other chat", WorkDir: dir},
+		}},
+		snapshots: map[string]SharedLiveSnapshot{
+			"photos":    {Status: "active", RecentTurns: []SharedLiveTurn{{ID: "live-turn", Status: "inProgress"}}},
+			"elsewhere": {Status: "idle"},
+		},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	newEngine := func() *Engine {
+		e := NewEngine("test", agent, []Platform{p}, filepath.Join(dir, "sessions.json"), LangChinese)
+		e.SetDataDir(dir)
+		return e
+	}
+	e := newEngine()
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(content, id, want string, images ...ImageAttachment) {
+		t.Helper()
+		prior := len(p.getSent())
+		e.ReceiveMessage(p, &Message{
+			SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", ReplyCtx: "ctx",
+			MessageID: id, Content: content, Images: images,
+		})
+		if got := strings.Join(p.getSent()[prior:], "\n"); want != "" && !strings.Contains(got, want) {
+			t.Fatalf("After %q, wanted %q, got %q", content, want, got)
+		}
+	}
+	currentSubmissions := func() []SharedLiveInput {
+		agent.mu.Lock()
+		defer agent.mu.Unlock()
+		return append([]SharedLiveInput(nil), agent.submissions...)
+	}
+	first := ImageAttachment{MimeType: "image/png", Data: []byte("photo A")}
+	second := ImageAttachment{MimeType: "image/png", Data: []byte("photo B")}
+	send("/switch_chat recent", "1", "Photos")
+	send("1", "2", "已切到")
+	send("", "image-1", "请描述这张图片，或告诉我你想让我对它做什么。", first)
+	send("", "image-2", "", second)
+	send("", "image-2", "", second)
+	e.ReceiveMessage(p, &Message{
+		SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", ReplyCtx: "ctx",
+		MessageID: "bad-image", Content: "platform media failure", MediaUnavailable: true,
+	})
+	if !strings.Contains(strings.Join(p.getSent(), "\n"), "附件下载失败") {
+		t.Fatalf("Missing a local reply for failed media: %v", p.getSent())
+	}
+	send("/status", "3", "处理中")
+	if len(currentSubmissions()) != 0 {
+		t.Fatal("Submitted an image before receiving its description")
+	}
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	e = newEngine()
+	send("/switch_chat recent", "4", "Other chat")
+	send("2", "5", "已切到")
+	send("这句话属于另一个聊天", "6", "已排队")
+	send("/switch_chat recent", "7", "Photos")
+	send("1", "8", "已切到")
+	agent.mu.Lock()
+	agent.otherWriter = true
+	agent.mu.Unlock()
+	send("插入：比较两张图", "9", "插入需要连接到运行当前轮的 Codex 后端")
+	agent.mu.Lock()
+	agent.otherWriter = false
+	agent.mu.Unlock()
+	send("插入：比较两张图", "10", "已补给正在处理的这一轮")
+	send("", "image-3", "请描述这张图片", first)
+	send("取消图片", "11", "已清除")
+	send("继续处理", "12", "已排队")
+	got := currentSubmissions()
+	if len(got) != 3 || len(got[0].Images) != 0 || len(got[2].Images) != 0 ||
+		!got[1].Insert || got[1].Text != "比较两张图" || len(got[1].Images) != 2 ||
+		!bytes.Equal(got[1].Images[0].Data, first.Data) || !bytes.Equal(got[1].Images[1].Data, second.Data) {
+		t.Fatalf("Wrong image and caption routing: %+v", got)
+	}
+}
+
+func TestCUJ_B14_SharedPermissionsAreSavedPerChat(t *testing.T) {
+	dir := t.TempDir()
+	agent := &sharedLiveJourneyAgent{
+		sharedJourneyAgent: &sharedJourneyAgent{dir: dir, chats: []SharedChat{
+			{ID: "work", Title: "Work", WorkDir: dir},
+			{ID: "review", Title: "Review", WorkDir: dir},
+		}},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	store := filepath.Join(dir, "sessions.json")
+	e := NewEngine("test", agent, []Platform{p}, store, LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(content, want string) {
+		t.Helper()
+		prior := len(p.getSent())
+		e.ReceiveMessage(p, &Message{SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", Content: content, ReplyCtx: "ctx"})
+		if got := strings.Join(p.getSent()[prior:], "\n"); !strings.Contains(got, want) {
+			t.Fatalf("After %q, wanted %q, got %q", content, want, got)
+		}
+	}
+	send("/switch_chat recent", "Work")
+	send("1", "Switched to")
+	send("/permissions", "Follow Codex settings")
+	send("/permissions workspace", "Workspace read/write. This applies from the next turn.")
+	send("/switch_chat recent", "Review")
+	send("2", "Switched to")
+	send("/permissions", "Follow Codex settings")
+	agent.mu.Lock()
+	agent.otherWriter = true
+	agent.mu.Unlock()
+	send("/permissions read-only", "Read-only. It will apply when the assistant starts or resumes the chat.")
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	e = NewEngine("test", agent, []Platform{p}, store, LangEnglish)
+	send("/permissions", "Saved permission · Read-only")
+	send("/switch_chat recent", "Work")
+	send("1", "Switched to")
+	send("/permissions", "Saved permission · Workspace read/write")
 }
 
 func testSharedLiveOtherWriter(t *testing.T) {

@@ -1234,6 +1234,7 @@ func resolveDisabledCmds(cmds []string) map[string]bool {
 			}
 			m["switch_chat"], m["switch_model"], m["switch_reasoning"] = true, true, true
 			m["now"] = true
+			m["permissions"] = true
 			m["bug_collect"] = true
 			return m
 		}
@@ -3246,7 +3247,8 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	if e.handlePendingProviderAdd(p, msg, content, interactiveKey) {
 		return
 	}
-	if _, insert := sharedInsertPrefix(content); insert && e.handleSharedLiveMessage(p, msg, content) {
+	if _, insert := sharedInsertPrefix(content); (insert || msg.MediaUnavailable || cancelSharedPendingMedia(content)) &&
+		e.handleSharedLiveMessage(p, msg, content) {
 		return
 	}
 	if e.handleSharedMenuReply(p, msg, content) {
@@ -7386,7 +7388,7 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 	cmdID := matchPrefix(cmd, builtinCommands)
 
 	switch cmd {
-	case "switch_chat", "switch_model", "switch_reasoning", "now":
+	case "switch_chat", "switch_model", "switch_reasoning", "now", "permissions":
 		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
 			cmdID = cmd
 		}
@@ -7433,6 +7435,8 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdSharedReasoning(p, msg, args)
 	case "now":
 		e.cmdSharedNow(p, msg)
+	case "permissions":
+		e.cmdSharedPermissions(p, msg, args)
 	case "bug_collect":
 		e.cmdBugCollect(p, msg)
 	case "name":
@@ -10262,8 +10266,13 @@ func langDisplayName(lang Language) string {
 func (e *Engine) cmdHelp(p Platform, msg *Message) {
 	if !supportsCards(p) {
 		text := e.i18n.T(MsgHelp)
-		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
+		if root, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
 			text = e.i18n.T(MsgSharedHelp) + "\n\n" + text
+			if live, enabled := liveChatAgent(root); enabled {
+				if _, supported := live.(SharedLivePermissionAgent); supported && !e.commandDisabledFor(msg.UserID, "permissions") {
+					text = e.i18n.T(MsgSharedPermissionHelp) + "\n\n" + text
+				}
+			}
 		}
 		if owner, ok := p.(SharedChatPlatform); p.Name() == "weixin" && ok && owner.AllowsSharedChats(msg.UserID) {
 			text = e.i18n.T(MsgBugCollectHelp) + "\n\n" + text

@@ -526,13 +526,22 @@ func (p *Platform) pollLoop(ctx context.Context) {
 		if h == nil {
 			continue
 		}
-		var wg sync.WaitGroup
+		// iLink can deliver the picture and its caption in the same poll.
+		// Preserve message order within each peer while serving peers in parallel.
+		perPeer := make(map[string][]*weixinMessage)
 		for i := range resp.Msgs {
-			i := i
+			m := &resp.Msgs[i]
+			peer := strings.TrimSpace(m.FromUserID)
+			perPeer[peer] = append(perPeer[peer], m)
+		}
+		var wg sync.WaitGroup
+		for _, messages := range perPeer {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				p.dispatchInbound(ctx, &resp.Msgs[i], h)
+				for _, m := range messages {
+					p.dispatchInbound(ctx, m, h)
+				}
 			}()
 		}
 		wg.Wait()
@@ -588,7 +597,8 @@ func (p *Platform) dispatchInbound(ctx context.Context, m *weixinMessage, h core
 
 	body := bodyFromItemList(m.ItemList)
 	images, files, audio := p.collectInboundMedia(ctx, m.ItemList)
-	if strings.TrimSpace(body) == "" && len(images) == 0 && len(files) == 0 && audio == nil && mediaOnlyItems(m.ItemList) {
+	mediaUnavailable := strings.TrimSpace(body) == "" && len(images) == 0 && len(files) == 0 && audio == nil && mediaOnlyItems(m.ItemList)
+	if mediaUnavailable {
 		body = "[收到媒体消息：CDN 下载或解密失败，或未配置 cdn_base_url；请改用文字说明。]"
 	}
 	if strings.TrimSpace(body) == "" && len(images) == 0 && len(files) == 0 && audio == nil {
@@ -602,16 +612,17 @@ func (p *Platform) dispatchInbound(ctx context.Context, m *weixinMessage, h core
 	}
 
 	h(p, &core.Message{
-		SessionKey: sessionKeyPrefix + from,
-		Platform:   p.Name(),
-		MessageID:  msgID,
-		UserID:     from,
-		UserName:   shortWeixinUser(from),
-		Content:    body,
-		Images:     images,
-		Files:      files,
-		Audio:      audio,
-		ReplyCtx:   rc,
+		SessionKey:       sessionKeyPrefix + from,
+		Platform:         p.Name(),
+		MessageID:        msgID,
+		UserID:           from,
+		UserName:         shortWeixinUser(from),
+		Content:          body,
+		Images:           images,
+		Files:            files,
+		Audio:            audio,
+		MediaUnavailable: mediaUnavailable,
+		ReplyCtx:         rc,
 	})
 }
 

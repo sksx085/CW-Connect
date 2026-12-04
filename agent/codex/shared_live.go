@@ -407,6 +407,14 @@ func (a *Agent) queueSharedLive(ctx context.Context, rpc *liveDaemonRPC, threadI
 	}
 	result.OtherWriter = errors.Is(err, core.ErrSharedLiveOtherWriter)
 	result.ThreadID = thread.ID
+	if settings.Permission != "" {
+		if result.OtherWriter {
+			return result, err
+		}
+		if err := rpc.setPermission(ctx, thread.ID, settings.Permission); err != nil {
+			return result, err
+		}
+	}
 	params, err := rpc.inputParams(ctx, thread, input)
 	if err != nil {
 		return result, err
@@ -440,6 +448,10 @@ func (a *Agent) queueSharedLive(ctx context.Context, rpc *liveDaemonRPC, threadI
 }
 
 func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, threadID string, settings core.SharedChatSettings) (liveThread, error) {
+	permissionMode, err := sharedPermissionSandbox(settings.Permission)
+	if err != nil {
+		return liveThread{}, err
+	}
 	if threadID == "" {
 		dir := settings.WorkDir
 		if dir == "" {
@@ -459,7 +471,10 @@ func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, th
 		mode, profile := a.mode, a.permissionProfile
 		a.mu.RUnlock()
 		params := map[string]any{"cwd": dir, "ephemeral": false}
-		if approval, sandbox := appServerModeSettings(mode); approval != "" {
+		if permissionMode != "" {
+			params["approvalPolicy"] = "never"
+			params["sandbox"] = permissionMode
+		} else if approval, sandbox := appServerModeSettings(mode); approval != "" {
 			params["approvalPolicy"] = approval
 			if profile != "" {
 				params["permissions"] = profile
@@ -476,9 +491,14 @@ func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, th
 	if thread.Status.Type != "notLoaded" {
 		return thread, nil
 	}
-	// Loading a saved thread lets the daemon dispatch the durable queue.
-	// Preserve its original workdir, provider and permission settings.
-	loaded, err := rpc.thread(ctx, "thread/resume", map[string]any{"threadId": threadID, "excludeTurns": true})
+	// Resuming can dispatch work already in the native queue. Apply an
+	// explicit permission choice as part of loading the chat.
+	params := map[string]any{"threadId": threadID, "excludeTurns": true}
+	if permissionMode != "" {
+		params["approvalPolicy"] = "never"
+		params["sandbox"] = permissionMode
+	}
+	loaded, err := rpc.thread(ctx, "thread/resume", params)
 	if err != nil {
 		var daemonErr *liveDaemonError
 		if errors.As(err, &daemonErr) && daemonErr.Code == -32600 &&
@@ -491,6 +511,52 @@ func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, th
 		return liveThread{}, fmt.Errorf("Codex daemon resumed in a different workspace")
 	}
 	return loaded, nil
+}
+
+func sharedPermissionSandbox(permission core.SharedChatPermission) (string, error) {
+	switch permission {
+	case "":
+		return "", nil
+	case core.SharedChatPermissionWorkspace:
+		return "workspace-write", nil
+	case core.SharedChatPermissionReadOnly:
+		return "read-only", nil
+	default:
+		return "", fmt.Errorf("unknown shared chat permission")
+	}
+}
+
+func (a *Agent) SetSharedLivePermission(ctx context.Context, threadID string, permission core.SharedChatPermission) error {
+	return a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
+		thread, err := rpc.thread(ctx, "thread/read", map[string]any{"threadId": threadID})
+		if err != nil {
+			return err
+		}
+		if thread.Status.Type == "notLoaded" {
+			return core.ErrSharedLivePermissionDeferred
+		}
+		return rpc.setPermission(ctx, thread.ID, permission)
+	})
+}
+
+func (rpc *liveDaemonRPC) setPermission(ctx context.Context, threadID string, permission core.SharedChatPermission) error {
+	switch permission {
+	case core.SharedChatPermissionWorkspace:
+		return rpc.call(ctx, "thread/settings/update", map[string]any{
+			"threadId": threadID, "approvalPolicy": "never",
+			"sandboxPolicy": map[string]any{
+				"type": "workspaceWrite", "writableRoots": []string{}, "networkAccess": false,
+				"excludeSlashTmp": false, "excludeTmpdirEnvVar": false,
+			},
+		}, nil)
+	case core.SharedChatPermissionReadOnly:
+		return rpc.call(ctx, "thread/settings/update", map[string]any{
+			"threadId": threadID, "approvalPolicy": "never",
+			"sandboxPolicy": map[string]any{"type": "readOnly", "networkAccess": false},
+		}, nil)
+	default:
+		return fmt.Errorf("unknown shared chat permission")
+	}
 }
 
 func (rpc *liveDaemonRPC) inputParams(ctx context.Context, thread liveThread, message core.SharedLiveInput) (map[string]any, error) {

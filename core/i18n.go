@@ -204,6 +204,20 @@ const (
 	MsgSharedLocalHost              MsgKey = "shared_local_host"
 	MsgSharedHostUnavailable        MsgKey = "shared_host_unavailable"
 	MsgSharedAttachmentUploadFailed MsgKey = "shared_attachment_upload_failed"
+	MsgSharedMediaPrompt            MsgKey = "shared_media_prompt"
+	MsgSharedMediaCancelled         MsgKey = "shared_media_cancelled"
+	MsgSharedMediaStorageFailed     MsgKey = "shared_media_storage_failed"
+	MsgSharedMediaDownloadFailed    MsgKey = "shared_media_download_failed"
+	MsgSharedMediaFull              MsgKey = "shared_media_full"
+	MsgSharedPermissionHelp         MsgKey = "shared_permission_help"
+	MsgSharedPermissionUsage        MsgKey = "shared_permission_usage"
+	MsgSharedPermissionInherited    MsgKey = "shared_permission_inherited"
+	MsgSharedPermissionWorkspace    MsgKey = "shared_permission_workspace"
+	MsgSharedPermissionReadOnly     MsgKey = "shared_permission_read_only"
+	MsgSharedPermissionSaved        MsgKey = "shared_permission_saved"
+	MsgSharedPermissionDeferred     MsgKey = "shared_permission_deferred"
+	MsgSharedPermissionUnavailable  MsgKey = "shared_permission_unavailable"
+	MsgSharedPermissionOtherWriter  MsgKey = "shared_permission_other_writer"
 	MsgSharedCancelled              MsgKey = "shared_cancelled"
 	MsgSharedWorkspaces             MsgKey = "shared_workspaces"
 	MsgSharedChats                  MsgKey = "shared_chats"
@@ -259,6 +273,7 @@ const (
 	MsgSharedLiveUnconfirmed        MsgKey = "shared_live_unconfirmed"
 	MsgSharedLivePreferenceFailed   MsgKey = "shared_live_preference_failed"
 	MsgSharedLiveProgress           MsgKey = "shared_live_progress"
+	MsgSharedLiveStillWorking       MsgKey = "shared_live_still_working"
 	MsgSharedLiveProgressCommands   MsgKey = "shared_live_progress_commands"
 	MsgSharedLiveProgressSearches   MsgKey = "shared_live_progress_searches"
 	MsgSharedLiveProgressEdits      MsgKey = "shared_live_progress_edits"
@@ -786,6 +801,89 @@ const (
 )
 
 var messages = map[MsgKey]map[Language]string{
+	MsgSharedPermissionHelp: {
+		LangEnglish: "/permissions · View or set this chat’s permissions", LangChinese: "/permissions · 查看或设置当前聊天的权限",
+		LangTraditionalChinese: "/permissions · 查看或設定目前聊天的權限", LangJapanese: "/permissions · このチャットの権限を確認または設定",
+		LangSpanish: "/permissions · Consulta o configura los permisos de este chat",
+	},
+	MsgSharedPermissionUsage: {
+		LangEnglish:            "Saved permission · %s\n/permissions workspace · Allow workspace edits\n/permissions read-only · Read files without editing",
+		LangChinese:            "当前聊天的权限设置 · %s\n/permissions workspace · 允许读写工作区\n/permissions read-only · 仅查看文件",
+		LangTraditionalChinese: "目前聊天的權限設定 · %s\n/permissions workspace · 允許讀寫工作區\n/permissions read-only · 僅查看檔案",
+		LangJapanese:           "このチャットの権限設定 · %s\n/permissions workspace · ワークスペースの編集を許可\n/permissions read-only · 読み取り専用",
+		LangSpanish:            "Permiso guardado · %s\n/permissions workspace · Permite editar el espacio de trabajo\n/permissions read-only · Permite solo la lectura",
+	},
+	MsgSharedPermissionInherited: {
+		LangEnglish: "Follow Codex settings", LangChinese: "跟随 Codex 设置", LangTraditionalChinese: "跟隨 Codex 設定",
+		LangJapanese: "Codex の設定を使用", LangSpanish: "Usar los ajustes de Codex",
+	},
+	MsgSharedPermissionWorkspace: {
+		LangEnglish: "Workspace read/write", LangChinese: "工作区读写", LangTraditionalChinese: "工作區讀寫",
+		LangJapanese: "ワークスペースの読み書き", LangSpanish: "Lectura y escritura en el espacio de trabajo",
+	},
+	MsgSharedPermissionReadOnly: {
+		LangEnglish: "Read-only", LangChinese: "只读", LangTraditionalChinese: "唯讀",
+		LangJapanese: "読み取り専用", LangSpanish: "Solo lectura",
+	},
+	MsgSharedPermissionSaved: {
+		LangEnglish:            "Saved for this chat · %s. This applies from the next turn.",
+		LangChinese:            "已为当前聊天保存「%s」，从下一轮生效。",
+		LangTraditionalChinese: "已為目前聊天儲存「%s」，從下一輪生效。",
+		LangJapanese:           "このチャットに「%s」を保存しました。次のターンから適用されます。",
+		LangSpanish:            "Se guardó «%s» para este chat. Se aplica a partir del próximo turno.",
+	},
+	MsgSharedPermissionDeferred: {
+		LangEnglish:            "Saved for this chat · %s. It will apply when the assistant starts or resumes the chat.",
+		LangChinese:            "已为当前聊天保存「%s」。助手启动或接手续聊时生效。",
+		LangTraditionalChinese: "已為目前聊天儲存「%s」。助理啟動或接手續聊時生效。",
+		LangJapanese:           "このチャットに「%s」を保存しました。アシスタントがチャットを開始または再開すると適用されます。",
+		LangSpanish:            "Se guardó «%s» para este chat. Se aplicará cuando el asistente inicie o reanude el chat.",
+	},
+	MsgSharedPermissionUnavailable: {
+		LangEnglish: "Per-chat permissions require a live Codex connection.", LangChinese: "设置聊天权限需要启用 Codex 实时连接。",
+		LangTraditionalChinese: "設定聊天權限需要啟用 Codex 即時連線。", LangJapanese: "チャットごとの権限設定には Codex へのライブ接続が必要です。",
+		LangSpanish: "Los permisos de cada chat requieren una conexión activa con Codex.",
+	},
+	MsgSharedPermissionOtherWriter: {
+		LangEnglish:            "Another Codex process is holding this chat. Send the message again once the assistant can apply your saved permissions.",
+		LangChinese:            "此聊天由另一 Codex 进程持有，助手暂时无法应用已保存的权限。请等该进程释放聊天后重发。",
+		LangTraditionalChinese: "此聊天由另一 Codex 程序持有，助理暫時無法套用已儲存的權限。請等該程序釋放聊天後重傳。",
+		LangJapanese:           "別の Codex プロセスがこのチャットを使用中です。保存した権限を適用できるようになってから再送してください。",
+		LangSpanish:            "Otro proceso de Codex controla este chat. Reenvía el mensaje cuando el asistente pueda aplicar los permisos guardados.",
+	},
+	MsgSharedMediaPrompt: {
+		LangEnglish:            "Please describe this image or tell me what you’d like me to do with it.",
+		LangChinese:            "请描述这张图片，或告诉我你想让我对它做什么。",
+		LangTraditionalChinese: "請描述這張圖片，或告訴我你想讓我怎麼處理它。",
+		LangJapanese:           "この画像について説明するか、画像をどう扱ってほしいか教えてください。",
+		LangSpanish:            "Describe esta imagen o dime qué quieres que haga con ella.",
+	},
+	MsgSharedMediaCancelled: {
+		LangEnglish: "Cleared the pending images for this chat.", LangChinese: "已清除当前聊天中等待说明的图片。",
+		LangTraditionalChinese: "已清除目前聊天中等待說明的圖片。", LangJapanese: "このチャットで説明を待っていた画像を削除しました。",
+		LangSpanish: "Se borraron las imágenes pendientes de este chat.",
+	},
+	MsgSharedMediaDownloadFailed: {
+		LangEnglish:            "Could not download this attachment. Please send it again.",
+		LangChinese:            "这条附件下载失败，请再发一次。",
+		LangTraditionalChinese: "這則附件下載失敗，請再傳一次。",
+		LangJapanese:           "添付ファイルをダウンロードできませんでした。再送してください。",
+		LangSpanish:            "No se pudo descargar el archivo adjunto. Vuelve a enviarlo.",
+	},
+	MsgSharedMediaStorageFailed: {
+		LangEnglish:            "The pending images could not be saved or read. Try again or send “cancel images” to clear them.",
+		LangChinese:            "暂时无法保存或读取等待说明的图片。请重试，或发「取消图片」清除它们。",
+		LangTraditionalChinese: "暫時無法儲存或讀取等待說明的圖片。請重試，或傳送「取消圖片」清除它們。",
+		LangJapanese:           "保留中の画像を保存または読み込みできませんでした。再試行するか、cancel images と送信して削除してください。",
+		LangSpanish:            "No se pudieron guardar o leer las imágenes pendientes. Inténtalo de nuevo o envía «cancel images» para borrarlas.",
+	},
+	MsgSharedMediaFull: {
+		LangEnglish:            "The pending images reached the size limit. Send a description or send “cancel images” to clear them.",
+		LangChinese:            "等待说明的图片已达到大小上限。请发说明，或发「取消图片」清除它们。",
+		LangTraditionalChinese: "等待說明的圖片已達大小上限。請傳送說明，或傳送「取消圖片」清除它們。",
+		LangJapanese:           "保留中の画像が容量上限に達しました。説明を送るか、cancel images と送信して削除してください。",
+		LangSpanish:            "Las imágenes pendientes llegaron al límite de tamaño. Envía una descripción o envía «cancel images» para borrarlas.",
+	},
 	MsgSharedHelp: {
 		LangEnglish:            "/switch_chat · Browse workspaces, recent chats, and archives\n/now · Show the current chat\n/switch_model · Choose a model for this chat\n/switch_reasoning · Choose its reasoning effort\n/history more · Read earlier history",
 		LangChinese:            "/switch_chat · 按工作区、最近记录或归档找聊天\n/now · 查看当前聊天\n/switch_model · 给当前聊天换模型\n/switch_reasoning · 选择当前聊天的推理档位\n/history more · 翻看更早的聊天记录",
@@ -985,6 +1083,11 @@ var messages = map[MsgKey]map[Language]string{
 	MsgSharedLiveProgress: {
 		LangEnglish: "「%s」 Progress · %s.", LangChinese: "「%s」进展 · %s。", LangTraditionalChinese: "「%s」進度 · %s。",
 		LangJapanese: "「%s」進捗 · %s。", LangSpanish: "«%s» Avance · %s.",
+	},
+	MsgSharedLiveStillWorking: {
+		LangEnglish: "Codex is still working on this turn.", LangChinese: "Codex 仍在处理这一轮。",
+		LangTraditionalChinese: "Codex 仍在處理這一輪。", LangJapanese: "Codex はこのターンを処理中です。",
+		LangSpanish: "Codex sigue trabajando en este turno.",
 	},
 	MsgSharedLiveProgressCommands: {
 		LangEnglish: "%d commands ran", LangChinese: "已运行 %d 项命令", LangTraditionalChinese: "已執行 %d 項指令",

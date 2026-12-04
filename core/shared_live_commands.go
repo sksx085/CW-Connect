@@ -12,7 +12,33 @@ import (
 	"time"
 )
 
-const sharedLiveProgressInterval = 30 * time.Second
+const (
+	sharedLiveProgressInterval = 30 * time.Second
+	sharedLiveQuietInterval    = 75 * time.Second
+)
+
+type sharedLiveFeedback struct {
+	turnID   string
+	sentAt   time.Time
+	progress SharedLiveProgress
+}
+
+func (f *sharedLiveFeedback) next(now time.Time, turn SharedLiveTurn) MsgKey {
+	if turn.ID != f.turnID {
+		*f = sharedLiveFeedback{turnID: turn.ID, sentAt: now}
+		return ""
+	}
+	silence := now.Sub(f.sentAt)
+	if silence >= sharedLiveProgressInterval && turn.Progress != (SharedLiveProgress{}) && turn.Progress != f.progress {
+		f.progress, f.sentAt = turn.Progress, now
+		return MsgSharedLiveProgress
+	}
+	if silence >= sharedLiveQuietInterval {
+		f.sentAt = now
+		return MsgSharedLiveStillWorking
+	}
+	return ""
+}
 
 type sharedLiveWatchKey struct {
 	peer, host, thread string
@@ -61,12 +87,11 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 	if !enabled {
 		return false
 	}
-	text, insert := sharedInsertPrefix(content)
-	hasAttachments := len(msg.Images)+len(msg.Files) > 0
-	if insert && text == "" && !hasAttachments {
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveInsertUsage))
+	if msg.MediaUnavailable {
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedMediaDownloadFailed))
 		return true
 	}
+	text, insert := sharedInsertPrefix(content)
 	// Keep the selected chat stable while staging attachments and submitting
 	// the message. The turn runs independently of this lock.
 	menu := e.sharedMenu(msg.SessionKey)
@@ -75,6 +100,20 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 	agent, session, enabled = e.activeSharedLive(p, msg)
 	if !enabled {
 		return false
+	}
+	pending, handled := e.prepareSharedPendingMedia(p, msg, menu, session, text, insert)
+	if handled {
+		return true
+	}
+	images, files := msg.Images, msg.Files
+	if pending != nil {
+		images = append(slices.Clone(pending.Images), images...)
+		files = append(slices.Clone(pending.Files), files...)
+	}
+	hasAttachments := len(images)+len(files) > 0
+	if insert && text == "" && !hasAttachments {
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveInsertUsage))
+		return true
 	}
 	settings := session.sharedChatSettings()
 	threadID := session.GetAgentSessionID()
@@ -109,7 +148,7 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 	digest := sha256.Sum256([]byte(e.name + "\x00" + msg.SessionKey + "\x00" + messageID))
 	submitted, err := agent.SubmitSharedLive(ctx, threadID, settings, SharedLiveInput{
 		ID: fmt.Sprintf("weixin-%x", digest[:16]), Text: text, Insert: insert,
-		Images: msg.Images, Files: msg.Files,
+		Images: images, Files: files,
 	})
 	if threadID == "" && submitted.ThreadID != "" {
 		session.SetAgentSessionID(submitted.ThreadID, e.agent.Name())
@@ -127,11 +166,19 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 		case errors.Is(err, ErrSharedAttachmentUpload):
 			slog.Warn("shared Codex attachment upload failed", "project", e.name, "operation", operation, "error", err)
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedAttachmentUploadFailed))
+		case errors.Is(err, ErrSharedLiveOtherWriter):
+			slog.Info("shared Codex submission is waiting for its configured permissions", "project", e.name)
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedPermissionOtherWriter))
 		default:
 			slog.Warn("shared Codex message acknowledgement failed", "project", e.name, "operation", operation, "error", err)
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveUnconfirmed))
 		}
 		return true
+	}
+	if pending != nil {
+		if err := e.saveSharedPendingMedia(menu, msg.SessionKey, session.ID, nil); err != nil {
+			slog.Warn("clear submitted chat images", "project", e.name, "error", err)
+		}
 	}
 	msg.Content = text
 	slog.Info("shared Codex message accepted", "project", e.name, "operation", operation)
@@ -254,8 +301,7 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 		baseline(*initial)
 		lastState = sharedLiveState(*initial)
 	}
-	progressTurn, progress := "", (SharedLiveProgress{})
-	lastProgress := time.Now()
+	var feedback sharedLiveFeedback
 	hadSnapshot := initial != nil
 	retryDelay := 4 * time.Second
 	for e.ctx.Err() == nil {
@@ -293,15 +339,20 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 				e.send(w.platform, replyCtx, e.i18n.Tf(MsgSharedLiveNotice, title, status))
 			}
 			lastState = state
-			if selected && len(snapshot.RecentTurns) > 0 && snapshot.Status == "active" {
+			now := time.Now()
+			if selected && state == MsgSharedLiveRunning && len(snapshot.RecentTurns) > 0 &&
+				snapshot.RecentTurns[0].Status == "inProgress" && snapshot.RecentTurns[0].ID != "" {
 				current := snapshot.RecentTurns[0]
-				if current.ID != progressTurn {
-					progressTurn, progress = current.ID, SharedLiveProgress{}
-				}
-				if current.Status == "inProgress" && current.Progress != progress && time.Since(lastProgress) >= sharedLiveProgressInterval {
+				switch feedback.next(now, current) {
+				case MsgSharedLiveProgress:
 					e.reportSharedLiveProgress(w.platform, replyCtx, title, current.Progress)
-					lastProgress, progress = time.Now(), current.Progress
+				case MsgSharedLiveStillWorking:
+					e.send(w.platform, replyCtx, e.i18n.Tf(MsgSharedLiveNotice, title, e.i18n.T(MsgSharedLiveStillWorking)))
 				}
+			} else {
+				// Paused turns and chats the user has left don't send
+				// progress reminders. Allow an interval after returning.
+				feedback.sentAt = now
 			}
 			retryDelay = 4 * time.Second
 			if !selected && delivered && snapshot.Pending == 0 && snapshot.Status != "active" && time.Since(touched) > time.Minute {

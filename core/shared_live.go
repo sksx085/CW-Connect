@@ -9,6 +9,7 @@ var ErrSharedLiveNoActiveTurn = errors.New("no active Codex turn")
 var ErrSharedLiveOtherWriter = errors.New("another App Server owns the Codex thread")
 var ErrSharedLiveTurnUnavailable = errors.New("current Codex turn unavailable on this App Server")
 var ErrSharedAttachmentUpload = errors.New("could not save the attachments to the Codex workspace")
+var ErrSharedLivePermissionDeferred = errors.New("Codex thread is not loaded on the shared App Server")
 
 // SharedLiveChatAgent accesses the Codex thread and its native queue.
 type SharedLiveChatAgent interface {
@@ -18,6 +19,10 @@ type SharedLiveChatAgent interface {
 	SubmitSharedLive(context.Context, string, SharedChatSettings, SharedLiveInput) (SharedLiveSubmission, error)
 	SetSharedLivePreferences(context.Context, string, SharedChatSettings, bool, bool) error
 	SharedLiveReply(context.Context, string, string) (string, error)
+}
+
+type SharedLivePermissionAgent interface {
+	SetSharedLivePermission(context.Context, string, SharedChatPermission) error
 }
 
 type SharedLiveSnapshot struct {

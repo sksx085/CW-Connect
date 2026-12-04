@@ -34,6 +34,7 @@ type sharedChatMenu struct {
 	query              SharedChatQuery
 	page               SharedChatPage
 	history            sharedHistoryView
+	pendingMedia       map[string]*sharedPendingMedia
 }
 
 type sharedHistoryView struct {

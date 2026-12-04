@@ -36,14 +36,15 @@ type Session struct {
 	// `/provider switch` (the agent_session_id survives on disk while the
 	// in-memory active provider does not). Empty means "no explicit choice
 	// — use whatever the agent's default is".
-	ActiveProvider            string         `json:"active_provider,omitempty"`
-	SharedChatHost            string         `json:"shared_chat_host,omitempty"`
-	SharedChatDir             string         `json:"shared_chat_dir,omitempty"`
-	SharedChatModel           string         `json:"shared_chat_model,omitempty"`
-	SharedChatReasoningEffort string         `json:"shared_chat_reasoning_effort,omitempty"`
-	History                   []HistoryEntry `json:"history"`
-	CreatedAt                 time.Time      `json:"created_at"`
-	UpdatedAt                 time.Time      `json:"updated_at"`
+	ActiveProvider            string               `json:"active_provider,omitempty"`
+	SharedChatHost            string               `json:"shared_chat_host,omitempty"`
+	SharedChatDir             string               `json:"shared_chat_dir,omitempty"`
+	SharedChatModel           string               `json:"shared_chat_model,omitempty"`
+	SharedChatReasoningEffort string               `json:"shared_chat_reasoning_effort,omitempty"`
+	SharedChatPermission      SharedChatPermission `json:"shared_chat_permission,omitempty"`
+	History                   []HistoryEntry       `json:"history"`
+	CreatedAt                 time.Time            `json:"created_at"`
+	UpdatedAt                 time.Time            `json:"updated_at"`
 	// LastUserActivity records when a real user message was last received.
 	// Unlike UpdatedAt (bumped by every session.Unlock including heartbeats and
 	// unsolicited agent output), this field is only updated when the engine
@@ -231,7 +232,10 @@ func (s *Session) GetName() string {
 func (s *Session) sharedChatSettings() SharedChatSettings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return SharedChatSettings{Host: s.SharedChatHost, WorkDir: s.SharedChatDir, Model: s.SharedChatModel, ReasoningEffort: s.SharedChatReasoningEffort}
+	return SharedChatSettings{
+		Host: s.SharedChatHost, WorkDir: s.SharedChatDir, Model: s.SharedChatModel,
+		ReasoningEffort: s.SharedChatReasoningEffort, Permission: s.SharedChatPermission,
+	}
 }
 
 func (s *Session) setSharedChatModel(model, effort string) {
@@ -245,6 +249,12 @@ func (s *Session) setSharedChatReasoningEffort(effort string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.SharedChatReasoningEffort = effort
+}
+
+func (s *Session) setSharedChatPermission(permission SharedChatPermission) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.SharedChatPermission = permission
 }
 
 // TouchUserActivity records the current time as the last user-driven activity
@@ -831,6 +841,7 @@ func (sm *SessionManager) saveLocked() {
 			SharedChatDir:             s.SharedChatDir,
 			SharedChatModel:           s.SharedChatModel,
 			SharedChatReasoningEffort: s.SharedChatReasoningEffort,
+			SharedChatPermission:      s.SharedChatPermission,
 			History:                   append([]HistoryEntry(nil), s.History...),
 			CreatedAt:                 s.CreatedAt,
 			UpdatedAt:                 s.UpdatedAt,
