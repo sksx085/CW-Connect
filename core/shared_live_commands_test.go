@@ -42,6 +42,35 @@ func TestSharedLiveProgressDeltaKeepsOnlyNewCalls(t *testing.T) {
 	}
 }
 
+func TestUnverifiedTurnReportsRecordedActivityWithoutFalseHeartbeat(t *testing.T) {
+	now := time.Unix(5000, 0)
+	interval := 30 * time.Second
+	var feedback sharedLiveFeedback
+	turn := SharedLiveTurn{
+		ID: "external", Status: "unverified", StartedAt: now.Add(-time.Hour),
+		Progress: SharedLiveProgress{Commands: 1, Note: "Old stage"},
+	}
+	if _, ready := feedback.progressForUpdate(now, turn, interval, true, true); ready {
+		t.Fatal("older activity was reported when joining an unverified turn")
+	}
+	if _, ready := feedback.progressForUpdate(now.Add(2*interval), turn, interval, true, true); ready {
+		t.Fatal("no new activity was available")
+	}
+	turn.Progress = SharedLiveProgress{Commands: 2, Note: "Checking the install"}
+	if progress, ready := feedback.progressForUpdate(now.Add(2*interval+time.Second), turn, interval, true, true); !ready || progress != turn.Progress {
+		t.Fatalf("fresh public progress = %+v, ready = %v", progress, ready)
+	}
+	feedback.reported = turn.Progress
+	feedback.baseline = SharedLiveProgress{}
+	if _, ready := feedback.progressForUpdate(now.Add(4*interval), turn, interval, true, true); ready {
+		t.Fatal("an unloaded turn should only report new recorded progress")
+	}
+	turn.Progress.Commands++
+	if _, ready := feedback.progressForUpdate(now.Add(5*interval), turn, 0, true, true); ready {
+		t.Fatal("progress was sent while reminders were disabled")
+	}
+}
+
 func TestSharedLiveProgressHintIsSentOnce(t *testing.T) {
 	store := filepath.Join(t.TempDir(), "sessions.json")
 	p := &stubPlatformEngine{n: "test"}

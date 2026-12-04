@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 var ErrSharedLiveNoActiveTurn = errors.New("no active Codex turn")
@@ -33,9 +34,10 @@ type SharedLiveSnapshot struct {
 }
 
 type SharedLiveTurn struct {
-	ID       string
-	Status   string
-	Progress SharedLiveProgress
+	ID        string
+	Status    string
+	StartedAt time.Time
+	Progress  SharedLiveProgress
 }
 
 type SharedLiveProgress struct {

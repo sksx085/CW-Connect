@@ -15,6 +15,7 @@ import (
 type sharedLiveFeedback struct {
 	turnID   string
 	lastAt   time.Time
+	baseline SharedLiveProgress
 	reported SharedLiveProgress
 }
 
@@ -28,6 +29,22 @@ func (f *sharedLiveFeedback) due(now time.Time, turn SharedLiveTurn, interval ti
 	}
 	f.lastAt = now
 	return true
+}
+
+func (f *sharedLiveFeedback) progressForUpdate(now time.Time, turn SharedLiveTurn, interval time.Duration, recordedElsewhere, previouslySeen bool) (SharedLiveProgress, bool) {
+	if turn.ID != f.turnID {
+		*f = sharedLiveFeedback{turnID: turn.ID, lastAt: now}
+		if recordedElsewhere && previouslySeen && (turn.StartedAt.IsZero() || now.Sub(turn.StartedAt) > interval) {
+			// An unfinished record can survive a stopped process. Require
+			// new activity before reporting previously saved progress.
+			f.baseline = turn.Progress
+		}
+	}
+	progress := turn.Progress.since(f.reported)
+	if recordedElsewhere && (progress == (SharedLiveProgress{}) || turn.Progress.since(f.baseline) == (SharedLiveProgress{})) {
+		return SharedLiveProgress{}, false
+	}
+	return progress, f.due(now, turn, interval)
 }
 
 func (p SharedLiveProgress) since(previous SharedLiveProgress) SharedLiveProgress {
@@ -310,9 +327,13 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 		}
 	}
 	var lastState MsgKey
+	var lastTurnID string
 	if initial != nil {
 		baseline(*initial)
 		lastState = sharedLiveState(*initial)
+		if len(initial.RecentTurns) > 0 {
+			lastTurnID = initial.RecentTurns[0].ID
+		}
 	}
 	var feedback sharedLiveFeedback
 	hadSnapshot := initial != nil
@@ -323,6 +344,7 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 				return false
 			}
 			state := sharedLiveState(snapshot)
+			firstSnapshot := !hadSnapshot
 			if !hadSnapshot {
 				baseline(snapshot)
 				lastState, hadSnapshot = state, true
@@ -357,14 +379,20 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 			}
 			lastState = state
 			now := time.Now()
-			if selected && state == MsgSharedLiveRunning && len(snapshot.RecentTurns) > 0 &&
-				snapshot.RecentTurns[0].Status == "inProgress" && snapshot.RecentTurns[0].ID != "" {
-				current := snapshot.RecentTurns[0]
+			var current SharedLiveTurn
+			if len(snapshot.RecentTurns) > 0 {
+				current = snapshot.RecentTurns[0]
+			}
+			running := state == MsgSharedLiveRunning && current.Status == "inProgress"
+			recordedElsewhere := snapshot.Status == "notLoaded" && current.Status == "unverified" &&
+				state != MsgSharedLiveWaitingApproval && state != MsgSharedLiveWaitingInput
+			if selected && current.ID != "" && (running || recordedElsewhere) {
 				interval, hint := e.sharedProgressSettings(w.key.peer)
-				if feedback.due(now, current, interval) {
+				if progress, ready := feedback.progressForUpdate(now, current, interval, recordedElsewhere, firstSnapshot || current.ID == lastTurnID); ready {
 					hint = hint && !e.commandDisabledFor(w.userID, "progress")
-					if e.reportSharedLiveProgress(w, replyCtx, title, current.Progress.since(feedback.reported), hint) {
+					if e.reportSharedLiveProgress(w, replyCtx, title, progress, hint) {
 						feedback.reported = feedback.reported.merge(current.Progress)
+						feedback.baseline = SharedLiveProgress{}
 					}
 				}
 			} else {
@@ -372,6 +400,7 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 				// progress reminders. Allow an interval after returning.
 				feedback.lastAt = now
 			}
+			lastTurnID = current.ID
 			retryDelay = 4 * time.Second
 			if !selected && delivered && snapshot.Pending == 0 && snapshot.Status != "active" && time.Since(touched) > time.Minute {
 				w.mu.Lock()

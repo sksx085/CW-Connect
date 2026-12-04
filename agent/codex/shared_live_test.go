@@ -63,11 +63,11 @@ func TestLiveSnapshotOnlyIncludesPublicProgressAndQueueState(t *testing.T) {
 			return json.RawMessage(`{"data":[{"id":"live","status":"inProgress"},{"id":"old","status":"completed"}]}`)
 		case "thread/items/list":
 			return json.RawMessage(`{"data":[
-				{"item":{"type":"reasoning","text":"private-thought","summary":["private-summary"]}},
-				{"item":{"type":"commandExecution","status":"completed","command":"private-command"}},
-				{"item":{"type":"fileChange","status":"completed","changes":["private-edit"]}},
-				{"item":{"type":"agentMessage","phase":"commentary","text":"Checking the current results"}},
-				{"item":{"type":"mcpToolCall","status":"inProgress","arguments":"private-tool"}}
+				{"item":{"id":"r","type":"reasoning","text":"private-thought","summary":["private-summary"]}},
+				{"item":{"id":"c","type":"commandExecution","status":"completed","command":"private-command"}},
+				{"item":{"id":"f","type":"fileChange","status":"completed","changes":["private-edit"]}},
+				{"item":{"id":"a","type":"agentMessage","phase":"commentary","text":"Checking the current results"}},
+				{"item":{"id":"m","type":"mcpToolCall","status":"inProgress","arguments":"private-tool"}}
 			]}`)
 		case "thread/queue/list":
 			return json.RawMessage(`{"data":[{"id":"1","clientUserMessageId":"q","input":[{"type":"text","text":"private-queued"}]}]}`)
@@ -285,6 +285,54 @@ func TestUnloadedSnapshotDoesNotMisreportAnUnfinishedDesktopTurn(t *testing.T) {
 	}
 	if len(snapshot.RecentTurns) != 2 || snapshot.RecentTurns[0].Status != "unverified" || snapshot.RecentTurns[1].Status != "interrupted" {
 		t.Fatalf("Unexpected turns: %+v", snapshot.RecentTurns)
+	}
+}
+
+func TestUnloadedSnapshotRefreshesRecordedProgressWithoutResuming(t *testing.T) {
+	pages := 0
+	rpc := liveTestRPC(t, func(method string, params json.RawMessage) any {
+		switch method {
+		case "thread/read":
+			return json.RawMessage(`{"thread":{"id":"shared","status":{"type":"notLoaded"}}}`)
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[{"id":"desktop","status":"interrupted","startedAt":10,"completedAt":null}]}`)
+		case "thread/queue/list":
+			return json.RawMessage(`{"data":[{"id":"pending"}]}`)
+		case "thread/items/list":
+			if !strings.Contains(string(params), `"turnId":"desktop"`) {
+				t.Errorf("Progress was read from the wrong turn: %s", params)
+			}
+			pages++
+			if pages == 1 {
+				return json.RawMessage(`{"data":[
+					{"item":{"id":"comment","type":"agentMessage","phase":"commentary","text":"Inspecting the configuration"}},
+					{"item":{"id":"command","type":"commandExecution","command":"private command"}}
+				]}`)
+			}
+			return json.RawMessage(`{"data":[
+				{"item":{"id":"reason","type":"reasoning","text":"private reasoning"}},
+				{"item":{"id":"updated-comment","type":"agentMessage","phase":"commentary","text":"Verifying the service"}},
+				{"item":{"id":"second-command","type":"commandExecution","command":"private command"}}
+			]}`)
+		default:
+			t.Errorf("Unexpected daemon method: %s", method)
+			return nil
+		}
+	})
+	rpc.capture = &liveProgressCapture{threadID: "shared"}
+	for i, want := range []core.SharedLiveProgress{
+		{Commands: 1, Note: "Inspecting the configuration"},
+		{Commands: 2, Note: "Verifying the service"},
+		{Commands: 2, Note: "Verifying the service"},
+	} {
+		snapshot, err := rpc.snapshot(context.Background(), "shared")
+		if err != nil || len(snapshot.RecentTurns) != 1 {
+			t.Fatalf("poll %d: %+v, %v", i, snapshot, err)
+		}
+		got := snapshot.RecentTurns[0]
+		if snapshot.Status != "notLoaded" || snapshot.Pending != 1 || got.Status != "unverified" || got.Progress != want {
+			t.Fatalf("poll %d: %+v, want unverified progress %+v", i, got, want)
+		}
 	}
 }
 

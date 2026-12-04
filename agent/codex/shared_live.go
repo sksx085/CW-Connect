@@ -198,11 +198,42 @@ func (turn liveTurn) hasUnfinishedHistory() bool {
 }
 
 type liveProgressCapture struct {
-	threadID    string
-	turnID      string
-	items       []liveItem
-	historyTurn string
-	history     []liveItem
+	threadID     string
+	turnID       string
+	items        []liveItem
+	historyTurn  string
+	history      []liveItem
+	historyIndex map[string]int
+}
+
+func (item liveItem) hasPublicProgress() bool {
+	switch item.Type {
+	case "agentMessage":
+		return item.Phase == "commentary" && strings.TrimSpace(item.Text) != ""
+	case "commandExecution", "fileChange", "webSearch", "mcpToolCall", "dynamicToolCall",
+		"collabAgentToolCall", "imageGeneration", "imageView":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *liveProgressCapture) rememberHistory(turnID string, items []liveItem) {
+	if c.historyTurn != turnID || c.historyIndex == nil {
+		c.historyTurn, c.history = turnID, nil
+		c.historyIndex = make(map[string]int)
+	}
+	for _, item := range items {
+		if item.ID == "" || !item.hasPublicProgress() {
+			continue
+		}
+		if index, seen := c.historyIndex[item.ID]; seen {
+			c.history[index] = item
+		} else {
+			c.historyIndex[item.ID] = len(c.history)
+			c.history = append(c.history, item)
+		}
+	}
 }
 
 func (c *liveProgressCapture) observe(method string, raw json.RawMessage) {
@@ -221,14 +252,7 @@ func (c *liveProgressCapture) observe(method string, raw json.RawMessage) {
 		if json.Unmarshal(raw, &event) != nil || event.ThreadID != c.threadID || event.TurnID == "" {
 			return
 		}
-		switch event.Item.Type {
-		case "agentMessage":
-			if method != "item/completed" || event.Item.Phase != "commentary" {
-				return
-			}
-		case "commandExecution", "fileChange", "webSearch", "mcpToolCall", "dynamicToolCall",
-			"collabAgentToolCall", "imageGeneration", "imageView":
-		default:
+		if !event.Item.hasPublicProgress() || (event.Item.Type == "agentMessage" && method != "item/completed") {
 			return
 		}
 		if c.turnID != event.TurnID {
@@ -314,19 +338,27 @@ func (rpc *liveDaemonRPC) snapshot(ctx context.Context, threadID string) (core.S
 		return core.SharedLiveSnapshot{}, err
 	}
 	capture := rpc.capture
-	if capture != nil && len(turns) > 0 && turns[0].Status == "inProgress" && capture.historyTurn != turns[0].ID {
-		// The turn summary omits tools and commentary. Read the recent items
-		// once when joining a turn and track subsequent activity via events.
-		current := turns[0].ID
-		items, _, err := rpc.liveItemsPage(ctx, threadID, current, "")
-		if err != nil {
-			slog.Debug("read initial Codex turn activity", "error", err)
+	if len(turns) > 0 {
+		current := &turns[0]
+		// A different server's unfinished turn can appear interrupted in a
+		// disk reconstruction. Keep its liveness unverified and read its
+		// recorded public activity without attempting to acquire the thread.
+		if thread.Status.Type == "notLoaded" && (current.Status == "inProgress" || current.hasUnfinishedHistory()) {
+			current.Status = "unverified"
 		}
-		slices.Reverse(items)
-		capture.historyTurn, capture.history = current, items
+		if capture != nil && current.ID != "" &&
+			(current.Status == "unverified" || (current.Status == "inProgress" && capture.historyTurn != current.ID)) {
+			items, _, err := rpc.liveItemsPage(ctx, threadID, current.ID, "")
+			if err != nil {
+				slog.Debug("read recorded Codex turn activity", "error", err)
+			} else {
+				slices.Reverse(items)
+				capture.rememberHistory(current.ID, items)
+			}
+		}
 	}
 	status := core.SharedLiveSnapshot{Status: thread.Status.Type, WaitingFor: thread.Status.Flags, Pending: len(queue)}
-	for i, turn := range turns {
+	for _, turn := range turns {
 		var stored, observed []liveItem
 		if capture != nil {
 			if capture.historyTurn == turn.ID {
@@ -336,13 +368,12 @@ func (rpc *liveDaemonRPC) snapshot(ctx context.Context, threadID string) (core.S
 				observed = capture.items
 			}
 		}
-		// An unloaded server reconstructs the latest turn from disk and reports
-		// an unfinished turn as interrupted, even while its owner is running it.
-		if i == 0 && thread.Status.Type == "notLoaded" && turn.hasUnfinishedHistory() {
-			turn.Status = "unverified"
+		var startedAt time.Time
+		if turn.StartedAt != nil && *turn.StartedAt > 0 {
+			startedAt = time.Unix(*turn.StartedAt, 0)
 		}
 		status.RecentTurns = append(status.RecentTurns, core.SharedLiveTurn{
-			ID: turn.ID, Status: turn.Status, Progress: summarizeLiveItems(stored, observed),
+			ID: turn.ID, Status: turn.Status, StartedAt: startedAt, Progress: summarizeLiveItems(stored, observed),
 		})
 	}
 	return status, nil
