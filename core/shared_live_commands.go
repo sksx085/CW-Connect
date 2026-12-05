@@ -345,7 +345,7 @@ func (e *Engine) ensureSharedLiveWatch(p Platform, msg *Message, session *Sessio
 		watch.mu.Lock()
 		closed := watch.closed
 		if !closed {
-			watch.replyCtx, watch.touched = msg.ReplyCtx, time.Now()
+			watch.title, watch.replyCtx, watch.touched = candidate.title, msg.ReplyCtx, time.Now()
 		}
 		watch.mu.Unlock()
 		if !closed {
@@ -413,9 +413,8 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 				return true
 			}
 			w.mu.Lock()
-			replyCtx, touched := w.replyCtx, w.touched
+			replyCtx, touched, title := w.replyCtx, w.touched, w.title
 			w.mu.Unlock()
-			title := w.title
 			if title == "" || title == "session" {
 				title = e.i18n.T(MsgSharedUntitled)
 			}
@@ -527,6 +526,9 @@ func (e *Engine) reportSharedLiveCompletion(w *sharedLiveWatch, replyCtx any, ti
 		}
 	}
 	status := e.i18n.T(outcome)
+	if outcome == MsgSharedLiveCompleted && reply.Compacted && strings.TrimSpace(reply.Text) == "" {
+		status = e.i18n.T(MsgCompressDone)
+	}
 	details := turn.Progress.merge(reply.Progress).since(reported)
 	details.Note = ""
 	if actions := e.sharedProgressText(details); actions != "" {

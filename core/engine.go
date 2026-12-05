@@ -1241,6 +1241,9 @@ func resolveDisabledCmds(cmds []string) map[string]bool {
 		}
 		if id := matchPrefix(c, builtinCommands); id != "" {
 			m[id] = true
+		} else if c == "resume" {
+			m[c] = true
+			m["switch_chat"] = true
 		} else {
 			m[c] = true
 		}
@@ -3095,6 +3098,7 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	// Resolve aliases on user text BEFORE merging ExtraContent, so reply
 	// quotes and platform context survive alias resolution (PR #420 fix).
 	content = e.resolveAlias(content)
+	content = e.sharedCodexShortcut(p, msg, content)
 	if msg.ExtraContent != "" {
 		if content == "" {
 			msg.Content = msg.ExtraContent
@@ -7394,6 +7398,10 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
 			cmdID = cmd
 		}
+	case cmd == "resume":
+		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
+			cmdID = "switch_chat"
+		}
 	case cmd == "bug_collect":
 		if p.Name() == "weixin" {
 			cmdID = cmd
@@ -7441,9 +7449,20 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdSharedPermissions(p, msg, args)
 	case "progress":
 		e.cmdSharedProgress(p, msg, args)
+	case "goal":
+		_, arg := sharedCodexCommandLine(raw)
+		e.cmdSharedGoal(p, msg, arg)
+	case "codex":
+		e.cmdSharedCodexHelp(p, msg)
 	case "bug_collect":
 		e.cmdBugCollect(p, msg)
 	case "name":
+		if cmd == "rename" {
+			_, name := sharedCodexCommandLine(raw)
+			if e.cmdSharedRename(p, msg, name) {
+				return true
+			}
+		}
 		e.cmdName(p, msg, args)
 	case "current":
 		e.cmdCurrent(p, msg)
@@ -7482,7 +7501,9 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 	case "heartbeat":
 		e.cmdHeartbeat(p, msg, args)
 	case "compress":
-		e.cmdCompress(p, msg)
+		if !e.cmdSharedCompact(p, msg, args) {
+			e.cmdCompress(p, msg)
+		}
 	case "stop":
 		e.cmdStop(p, msg)
 	case "cancel":
@@ -10282,6 +10303,9 @@ func (e *Engine) cmdHelp(p Platform, msg *Message) {
 				if _, supported := live.(SharedLivePermissionAgent); supported && !e.commandDisabledFor(msg.UserID, "permissions") {
 					text = e.i18n.T(MsgSharedPermissionHelp) + "\n\n" + text
 				}
+			}
+			if !e.commandDisabledFor(msg.UserID, "codex") {
+				text = e.i18n.T(MsgSharedCodexHelpHint) + "\n\n" + text
 			}
 		}
 		if owner, ok := p.(SharedChatPlatform); p.Name() == "weixin" && ok && owner.AllowsSharedChats(msg.UserID) {

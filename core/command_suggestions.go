@@ -9,6 +9,7 @@ import (
 
 var sharedChatCommandNames = []string{
 	"switch_chat", "switch_model", "switch_reasoning", "now", "permissions", "progress",
+	"goal", "codex",
 }
 
 var slashCommandToken = regexp.MustCompile(`^[\p{L}\p{N}_-]+$`)
@@ -37,6 +38,7 @@ func (e *Engine) replySharedCommandHint(p Platform, msg *Message, input string, 
 	for _, name := range sharedChatCommandNames {
 		consider(name, name)
 	}
+	consider("switch_chat", "resume")
 	if _, ok := p.(FileSender); ok {
 		consider("bug_collect", "bug_collect")
 	}

@@ -192,6 +192,37 @@ func (i *I18n) SetLang(lang Language) {
 type MsgKey string
 
 const (
+	MsgSharedCodexHelpHint           MsgKey = "shared_codex_help_hint"
+	MsgSharedCodexHelpTitle          MsgKey = "shared_codex_help_title"
+	MsgSharedCodexResumeHelp         MsgKey = "shared_codex_resume_help"
+	MsgSharedCodexNowHelp            MsgKey = "shared_codex_now_help"
+	MsgSharedCodexStatusHelp         MsgKey = "shared_codex_status_help"
+	MsgSharedCodexHistoryHelp        MsgKey = "shared_codex_history_help"
+	MsgSharedCodexNewHelp            MsgKey = "shared_codex_new_help"
+	MsgSharedCodexModelHelp          MsgKey = "shared_codex_model_help"
+	MsgSharedCodexReasoningHelp      MsgKey = "shared_codex_reasoning_help"
+	MsgSharedCodexCompactHelp        MsgKey = "shared_codex_compact_help"
+	MsgSharedCodexCommandUnavailable MsgKey = "shared_codex_command_unavailable"
+	MsgSharedCodexCommandOtherWriter MsgKey = "shared_codex_command_other_writer"
+	MsgSharedCodexCommandBusy        MsgKey = "shared_codex_command_busy"
+	MsgSharedCodexCommandFailed      MsgKey = "shared_codex_command_failed"
+	MsgSharedRenameUsage             MsgKey = "shared_rename_usage"
+	MsgSharedRenameDone              MsgKey = "shared_rename_done"
+	MsgSharedGoalUsage               MsgKey = "shared_goal_usage"
+	MsgSharedGoalEmpty               MsgKey = "shared_goal_empty"
+	MsgSharedGoalTooLong             MsgKey = "shared_goal_too_long"
+	MsgSharedGoalEditExisting        MsgKey = "shared_goal_edit_existing"
+	MsgSharedGoalCleared             MsgKey = "shared_goal_cleared"
+	MsgSharedGoalSummary             MsgKey = "shared_goal_summary"
+	MsgSharedGoalActive              MsgKey = "shared_goal_active"
+	MsgSharedGoalPaused              MsgKey = "shared_goal_paused"
+	MsgSharedGoalBlocked             MsgKey = "shared_goal_blocked"
+	MsgSharedGoalLimited             MsgKey = "shared_goal_limited"
+	MsgSharedGoalComplete            MsgKey = "shared_goal_complete"
+	MsgSharedGoalUnknown             MsgKey = "shared_goal_unknown"
+)
+
+const (
 	MsgSharedHelp                   MsgKey = "shared_help"
 	MsgBugCollectHelp               MsgKey = "bug_collect_help"
 	MsgBugCollectDenied             MsgKey = "bug_collect_denied"
@@ -901,6 +932,127 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "/switch_chat · 按工作區、最近記錄或封存找聊天\n/now · 查看目前聊天\n/switch_model · 為目前聊天換模型\n/switch_reasoning · 選擇目前聊天的推理等級\n/history more · 查看更早的聊天記錄",
 		LangJapanese:           "/switch_chat · ワークスペースや最近・アーカイブ済みのチャットを探す\n/now · 現在のチャットを表示\n/switch_model · このチャットのモデルを変更\n/switch_reasoning · 推論レベルを選ぶ\n/history more · 古い履歴を見る",
 		LangSpanish:            "/switch_chat · Busca en espacios, chats recientes y archivados\n/now · Muestra el chat actual\n/switch_model · Cambia el modelo de este chat\n/switch_reasoning · Elige el esfuerzo de razonamiento\n/history more · Lee el historial anterior",
+	},
+	MsgSharedCodexHelpHint: {
+		LangEnglish: "Send `/codex` for common Codex commands.", LangChinese: "发 `/codex` 查看常用 Codex 命令。",
+		LangTraditionalChinese: "傳送 `/codex` 查看常用 Codex 指令。", LangJapanese: "`/codex` でよく使う Codex コマンドを表示します。", LangSpanish: "Envía `/codex` para ver los comandos habituales de Codex.",
+	},
+	MsgSharedCodexHelpTitle: {
+		LangEnglish: "Codex commands", LangChinese: "Codex 常用命令", LangTraditionalChinese: "Codex 常用指令",
+		LangJapanese: "Codex でよく使うコマンド", LangSpanish: "Comandos habituales de Codex",
+	},
+	MsgSharedCodexResumeHelp: {
+		LangEnglish: "Browse and resume an existing chat", LangChinese: "找回并继续已有聊天", LangTraditionalChinese: "找回並繼續既有聊天",
+		LangJapanese: "既存のチャットを探して再開する", LangSpanish: "Busca y retoma un chat existente",
+	},
+	MsgSharedCodexNowHelp: {
+		LangEnglish: "Show the current chat and host", LangChinese: "查看当前聊天和主机", LangTraditionalChinese: "查看目前聊天和主機",
+		LangJapanese: "現在のチャットとホストを確認する", LangSpanish: "Muestra el chat y el equipo actuales",
+	},
+	MsgSharedCodexStatusHelp: {
+		LangEnglish: "Show work in progress and queued messages", LangChinese: "查看处理状态和队列", LangTraditionalChinese: "查看處理狀態和佇列",
+		LangJapanese: "進行状況とキューを確認する", LangSpanish: "Muestra el estado y los mensajes en cola",
+	},
+	MsgSharedCodexHistoryHelp: {
+		LangEnglish: "Read recent messages", LangChinese: "查看近期聊天记录", LangTraditionalChinese: "查看近期聊天記錄",
+		LangJapanese: "最近のメッセージを読む", LangSpanish: "Lee los mensajes recientes",
+	},
+	MsgSharedCodexNewHelp: {
+		LangEnglish: "Open a new chat", LangChinese: "新开聊天", LangTraditionalChinese: "開啟新聊天",
+		LangJapanese: "新しいチャットを開く", LangSpanish: "Abre un chat nuevo",
+	},
+	MsgSharedCodexModelHelp: {
+		LangEnglish: "Choose the current chat's model", LangChinese: "选择当前聊天的模型", LangTraditionalChinese: "選擇目前聊天的模型",
+		LangJapanese: "現在のチャットのモデルを選ぶ", LangSpanish: "Elige el modelo de este chat",
+	},
+	MsgSharedCodexReasoningHelp: {
+		LangEnglish: "Choose the current chat's reasoning effort", LangChinese: "选择当前聊天的推理档位", LangTraditionalChinese: "選擇目前聊天的推理等級",
+		LangJapanese: "現在のチャットの推論レベルを選ぶ", LangSpanish: "Elige el esfuerzo de razonamiento de este chat",
+	},
+	MsgSharedCodexCompactHelp: {
+		LangEnglish: "`/compact` · Compact the current chat's context", LangChinese: "`/compact` · 压缩当前聊天的上下文",
+		LangTraditionalChinese: "`/compact` · 壓縮目前聊天的上下文", LangJapanese: "`/compact` · 現在のチャットのコンテキストを圧縮する", LangSpanish: "`/compact` · Comprime el contexto de este chat",
+	},
+	MsgSharedCodexCommandUnavailable: {
+		LangEnglish: "This Codex App Server does not support this command.", LangChinese: "当前 Codex 后台不支持这条命令。",
+		LangTraditionalChinese: "目前的 Codex 背景服務不支援這個指令。", LangJapanese: "現在の Codex App Server はこのコマンドに対応していません。", LangSpanish: "Este servidor de Codex no admite este comando.",
+	},
+	MsgSharedCodexCommandOtherWriter: {
+		LangEnglish:            "Another Codex client holds this chat. Use that client or try again after it releases the chat.",
+		LangChinese:            "另一端 Codex 正持有这条聊天。可在那一端操作，或稍候重试。",
+		LangTraditionalChinese: "另一端 Codex 正持有這個聊天。可在那一端操作，或稍候重試。",
+		LangJapanese:           "別の Codex クライアントがこのチャットを使用しています。そのクライアントで操作するか、後で再試行してください。",
+		LangSpanish:            "Otro cliente de Codex está usando este chat. Úsalo desde ese cliente o vuelve a intentarlo más tarde.",
+	},
+	MsgSharedCodexCommandBusy: {
+		LangEnglish:            "This chat is working or has queued messages. Try /compact once it is idle.",
+		LangChinese:            "当前聊天正在处理或有排队消息。等它空闲后再发 `/compact`。",
+		LangTraditionalChinese: "目前聊天正在處理或有排隊訊息。等它閒置後再傳送 `/compact`。",
+		LangJapanese:           "現在のチャットは処理中か、キューにメッセージがあります。完了後に `/compact` を送信してください。",
+		LangSpanish:            "Este chat está trabajando o tiene mensajes en cola. Usa `/compact` cuando esté libre.",
+	},
+	MsgSharedCodexCommandFailed: {
+		LangEnglish:            "Codex has not confirmed the operation. Check /status or try again shortly.",
+		LangChinese:            "Codex 暂未确认这次操作。可用 `/status` 查看状态，或稍候再试。",
+		LangTraditionalChinese: "Codex 暫未確認這次操作。可用 `/status` 查看狀態，或稍候重試。",
+		LangJapanese:           "Codex から操作の確認が取れていません。`/status` で確認するか、しばらくして再試行してください。",
+		LangSpanish:            "Codex aún no ha confirmado la operación. Consulta `/status` o inténtalo de nuevo en breve.",
+	},
+	MsgSharedRenameUsage: {
+		LangEnglish: "`/rename <name>` · Rename this chat", LangChinese: "`/rename 新标题` · 重命名当前聊天",
+		LangTraditionalChinese: "`/rename 新標題` · 重新命名目前聊天", LangJapanese: "`/rename 新しい名前` · 現在のチャットの名前を変更する", LangSpanish: "`/rename <nombre>` · Cambia el nombre de este chat",
+	},
+	MsgSharedRenameDone: {
+		LangEnglish: "Renamed this Codex chat to “%s”.", LangChinese: "当前 Codex 聊天已改名为「%s」。",
+		LangTraditionalChinese: "目前的 Codex 聊天已重新命名為「%s」。", LangJapanese: "現在の Codex チャットの名前を「%s」に変更しました。", LangSpanish: "El nombre de este chat de Codex ahora es «%s».",
+	},
+	MsgSharedGoalUsage: {
+		LangEnglish:            "`@goal` · View this chat's goal\n`@goal <objective>` · Set a goal\n`@goal edit <objective>` · Edit it\n`@goal pause` / `resume` / `clear` · Pause, resume or clear it",
+		LangChinese:            "`@goal` · 查看当前目标\n`@goal 目标内容` · 设置目标\n`@goal edit 新目标` · 修改目标\n`@goal pause`、`@goal resume`、`@goal clear` · 暂停、继续或清除",
+		LangTraditionalChinese: "`@goal` · 查看目前目標\n`@goal 目標內容` · 設定目標\n`@goal edit 新目標` · 修改目標\n`@goal pause`、`@goal resume`、`@goal clear` · 暫停、繼續或清除",
+		LangJapanese:           "`@goal` · 現在のゴールを表示\n`@goal 目標` · ゴールを設定\n`@goal edit 新しい目標` · ゴールを編集\n`@goal pause`、`@goal resume`、`@goal clear` · 一時停止、再開、削除",
+		LangSpanish:            "`@goal` · Muestra el objetivo actual\n`@goal <objetivo>` · Establece un objetivo\n`@goal edit <objetivo>` · Edítalo\n`@goal pause`, `@goal resume`, `@goal clear` · Pausa, reanúdalo o bórralo",
+	},
+	MsgSharedGoalEmpty: {
+		LangEnglish: "This chat has no goal yet. Send `@goal <objective>` to set one.", LangChinese: "当前聊天还没有目标。发送 `@goal 目标内容` 设置。",
+		LangTraditionalChinese: "目前聊天還沒有目標。傳送 `@goal 目標內容` 設定。", LangJapanese: "現在のチャットにゴールがありません。`@goal 目標` で設定してください。", LangSpanish: "Este chat aún no tiene objetivo. Envía `@goal <objetivo>` para establecerlo.",
+	},
+	MsgSharedGoalTooLong: {
+		LangEnglish: "A goal can contain up to 4,000 characters.", LangChinese: "目标最多可填写 4000 个字符。",
+		LangTraditionalChinese: "目標最多可填寫 4000 個字元。", LangJapanese: "ゴールには最大 4,000 文字を入力できます。", LangSpanish: "Un objetivo admite hasta 4000 caracteres.",
+	},
+	MsgSharedGoalEditExisting: {
+		LangEnglish:            "This chat already has a goal. Send `@goal edit <objective>` to change it.",
+		LangChinese:            "这条聊天已有目标。发送 `@goal edit 新目标` 可修改。",
+		LangTraditionalChinese: "這個聊天已有目標。傳送 `@goal edit 新目標` 可修改。",
+		LangJapanese:           "現在のチャットにはゴールがあります。`@goal edit 新しい目標` で変更できます。",
+		LangSpanish:            "Este chat ya tiene un objetivo. Envía `@goal edit <objetivo>` para cambiarlo.",
+	},
+	MsgSharedGoalCleared: {
+		LangEnglish: "Goal cleared for this chat.", LangChinese: "当前聊天的目标已清除。", LangTraditionalChinese: "目前聊天的目標已清除。",
+		LangJapanese: "現在のチャットのゴールを削除しました。", LangSpanish: "Se borró el objetivo de este chat.",
+	},
+	MsgSharedGoalSummary: {
+		LangEnglish: "Codex goal · %s\n%s\nUsage · %s tokens", LangChinese: "Codex 目标 · %s\n%s\n用量 · %s tokens",
+		LangTraditionalChinese: "Codex 目標 · %s\n%s\n用量 · %s tokens", LangJapanese: "Codex ゴール · %s\n%s\n使用量 · %s トークン", LangSpanish: "Objetivo de Codex · %s\n%s\nUso · %s tokens",
+	},
+	MsgSharedGoalActive: {
+		LangEnglish: "Active", LangChinese: "已激活", LangTraditionalChinese: "已啟用", LangJapanese: "有効", LangSpanish: "Activo",
+	},
+	MsgSharedGoalPaused: {
+		LangEnglish: "Paused", LangChinese: "已暂停", LangTraditionalChinese: "已暫停", LangJapanese: "一時停止中", LangSpanish: "En pausa",
+	},
+	MsgSharedGoalBlocked: {
+		LangEnglish: "Blocked", LangChinese: "等待处理", LangTraditionalChinese: "等待處理", LangJapanese: "保留中", LangSpanish: "Bloqueado",
+	},
+	MsgSharedGoalLimited: {
+		LangEnglish: "Usage limited", LangChinese: "用量受限", LangTraditionalChinese: "用量受限", LangJapanese: "使用量制限", LangSpanish: "Uso limitado",
+	},
+	MsgSharedGoalComplete: {
+		LangEnglish: "Complete", LangChinese: "已完成", LangTraditionalChinese: "已完成", LangJapanese: "完了", LangSpanish: "Completado",
+	},
+	MsgSharedGoalUnknown: {
+		LangEnglish: "Status unknown", LangChinese: "状态待确认", LangTraditionalChinese: "狀態待確認", LangJapanese: "状態不明", LangSpanish: "Estado desconocido",
 	},
 	MsgBugCollectHelp: {
 		LangEnglish: "/bug_collect · Download a diagnostic ZIP", LangChinese: "/bug_collect · 打包最近的故障日志",

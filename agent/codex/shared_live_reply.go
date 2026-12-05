@@ -48,6 +48,9 @@ func (rpc *liveDaemonRPC) readLiveReply(ctx context.Context, threadID, turnID st
 		}
 		items = append(items, page...)
 		for _, item := range page {
+			if item.Type == "contextCompaction" {
+				reply.Compacted = true
+			}
 			if item.Type != "agentMessage" || strings.TrimSpace(item.Text) == "" {
 				continue
 			}

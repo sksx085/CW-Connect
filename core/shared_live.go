@@ -12,6 +12,8 @@ var ErrSharedLiveTurnUnavailable = errors.New("current Codex turn unavailable on
 var ErrSharedAttachmentUpload = errors.New("could not save the attachments to the Codex workspace")
 var ErrSharedLivePermissionDeferred = errors.New("Codex thread is not loaded on the shared App Server")
 var ErrSharedLiveDaemonStalled = errors.New("Codex daemon is unresponsive for this thread")
+var ErrSharedCodexCommandUnavailable = errors.New("this Codex App Server does not support the command")
+var ErrSharedCodexCommandBusy = errors.New("the Codex thread is active or has queued work")
 
 // SharedLiveChatAgent accesses the Codex thread and its native queue.
 type SharedLiveChatAgent interface {
@@ -25,6 +27,30 @@ type SharedLiveChatAgent interface {
 
 type SharedLivePermissionAgent interface {
 	SetSharedLivePermission(context.Context, string, SharedChatPermission) error
+}
+
+type SharedGoalAgent interface {
+	ReadSharedGoal(context.Context, string) (*SharedChatGoal, error)
+	UpdateSharedGoal(context.Context, string, SharedChatSettings, SharedGoalUpdate) (SharedChatGoal, error)
+	ClearSharedGoal(context.Context, string) (bool, error)
+}
+
+type SharedChatGoal struct {
+	Objective   string `json:"objective"`
+	Status      string `json:"status"`
+	TokensUsed  int64  `json:"tokensUsed"`
+	TokenBudget *int64 `json:"tokenBudget"`
+}
+
+type SharedGoalUpdate struct {
+	Objective string
+	Status    string
+	Activate  bool
+}
+
+type SharedLiveMaintenanceAgent interface {
+	RenameSharedChat(context.Context, string, string) error
+	CompactSharedChat(context.Context, string, SharedChatSettings) error
 }
 
 // SharedLiveReplyContextRestorer restores an existing private message route
@@ -56,6 +82,7 @@ type SharedLiveReply struct {
 	Text, Model, ReasoningEffort, WorkDir, HomeDir string
 	Usage                                          *ContextUsage
 	Progress                                       SharedLiveProgress
+	Compacted                                      bool
 }
 
 type SharedLiveInput struct {

@@ -391,6 +391,7 @@ func TestCUJ_B13_SharedLiveQueueAndInsertFollowTheOriginalTurn(t *testing.T) {
 	t.Run("DifferentAppServer", testSharedLiveOtherWriter)
 	t.Run("SplitImageAndCaption", testSharedLiveImageCaption)
 	t.Run("StalledDaemonKeepsPendingImage", testSharedLiveStalledDaemonKeepsPendingImage)
+	t.Run("NativeCodexCommands", testSharedNativeCodexCommands)
 	t.Run("RestartWhileRunning", testSharedLiveResumeDelivery)
 	t.Run("CompletionBeforeNextProgress", testSharedLiveCompletionBeforeNextProgress)
 }
@@ -589,7 +590,9 @@ func testSharedLiveResumeDelivery(t *testing.T) {
 	e = start()
 	env.engine = e
 	env.waitFor("new completion delivered after another restart", 2*time.Second, func() bool {
-		return strings.Contains(strings.Join(p.getSent(), "\n"), "Final reply for next-turn")
+		saved, err := readSharedLiveCheckpoint(checkpoint)
+		return err == nil && slices.Contains(saved.Seen, "next-turn") &&
+			strings.Contains(strings.Join(p.getSent(), "\n"), "Final reply for next-turn")
 	})
 	sent := strings.Join(p.getSent(), "\n")
 	if strings.Contains(sent, "Final reply for already-finished") ||

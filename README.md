@@ -10,6 +10,8 @@
 | --- | --- |
 | 切换已有 Codex 聊天 | 发 `/switch_chat`，按主机、工作区、最近聊天或归档聊天查找。也可用 `/switch_chat <标题关键词>` 在当前主机搜索。 |
 | 命令拼写提示 | 发 `/swicth_chat` 会收到 `/switch_chat` 的建议。发 `/help` 查看命令。 |
+| Codex 常用命令 | 发 `/codex` 查看常用入口。`/resume` 打开选聊菜单，`/rename 新标题` 更新原聊天标题，`/compact` 压缩空闲聊天的上下文。 |
+| Codex 目标 | 发 `@goal 目标内容` 给当前聊天设目标，发 `@goal` 查看。用 `@goal edit 新目标`、`@goal pause`、`@goal resume`、`@goal clear` 管理。`/goal` 也可用。 |
 | 查看当前聊天 | 发 `/now`，查看当前选中的 Codex 聊天、主机和工作区。 |
 | 续聊与历史同步 | 切入时读取最新文字历史。新消息写回原来的 Codex 会话和工作环境。`/history more` 可继续翻看历史。 |
 | 按聊天设置模型和推理档位 | 发 `/switch_model` 或 `/switch_reasoning`，从对应主机的模型和支持档位中选择。更改在后续轮次生效。 |
