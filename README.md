@@ -31,12 +31,31 @@
 
 ## 安装与绑定微信
 
-从 [GitHub Releases](https://github.com/sksx085/CW-Connect/releases) 下载 macOS Apple Silicon 的主程序。其他平台可用 Go 1.25 或更新版本构建。
+### 交给 Codex 安装或更新
+
+把下面这段发给要部署的电脑上的 Codex Agent。
+
+~~~text
+请在这台电脑上安装或更新 CW-Connect，把个人微信接到本机 Codex。
+
+每次执行都从 https://github.com/sksx085/CW-Connect/releases/latest 读取当前最新的正式发布。选择适配本机系统和架构的 cw-connect 主程序，并按同一发布的 SHA256SUMS 校验。需要源码构建时，使用这次发布返回的 Git 标签和对应的配置模板。
+
+已有 CW-Connect 时，比较已安装版本与最新发布。需要更新时，备份程序，复用原配置、微信绑定、数据目录和后台服务，更新后重启服务。已是最新时直接验证服务。
+
+首次安装时，按发布说明配置用户级后台服务。需要登录 Codex 或绑定微信时，请提示我完成登录或扫码，并检查 allow_from 只包含绑定的微信账号。
+
+请围绕安装、更新和验证推进，自行处理可恢复的问题。完成后确认助手正在运行、微信轮询已就绪，并告诉我安装结果。
+~~~
+
+### 手动安装
+
+从 [最新正式发布](https://github.com/sksx085/CW-Connect/releases/latest) 下载与系统和架构匹配的主程序。源码构建需要 Go 1.25 或更新版本。使用 GitHub CLI 查询最新发布的标签后，可以从对应源码构建。
 
 ~~~sh
-git clone https://github.com/sksx085/CW-Connect.git
-cd CW-Connect
-go build -tags no_web -trimpath -o cw-connect ./cmd/cc-connect
+cw_release_tag=$(gh api repos/sksx085/CW-Connect/releases/latest --jq .tag_name) &&
+git clone --depth 1 --branch "$cw_release_tag" https://github.com/sksx085/CW-Connect.git &&
+cd CW-Connect &&
+go build -tags no_web -trimpath -ldflags "-X main.version=$cw_release_tag" -o cw-connect ./cmd/cc-connect
 ~~~
 
 1. 在对应主机登录 Codex。启用实时会话时，使用支持原生队列的 Codex App Server daemon。已有桌面会话可以复用正在运行的 daemon。
