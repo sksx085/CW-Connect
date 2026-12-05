@@ -305,6 +305,8 @@ type sharedLiveJourneyAgent struct {
 	updates       map[string]chan SharedLiveSnapshot
 	applied       chan struct{}
 	replyFailures map[string]error
+	readError     error
+	submitError   error
 	submissions   []SharedLiveInput
 	otherWriter   bool
 	permissions   map[string]SharedChatPermission
@@ -315,7 +317,7 @@ func (*sharedLiveJourneyAgent) SharedLiveEnabled() bool { return true }
 func (a *sharedLiveJourneyAgent) ReadSharedLive(_ context.Context, thread string) (SharedLiveSnapshot, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.snapshots[thread], nil
+	return a.snapshots[thread], a.readError
 }
 
 func (a *sharedLiveJourneyAgent) WatchSharedLive(ctx context.Context, thread string, update func(SharedLiveSnapshot) bool) error {
@@ -345,6 +347,9 @@ func (a *sharedLiveJourneyAgent) WatchSharedLive(ctx context.Context, thread str
 func (a *sharedLiveJourneyAgent) SubmitSharedLive(_ context.Context, thread string, _ SharedChatSettings, input SharedLiveInput) (SharedLiveSubmission, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.submitError != nil {
+		return SharedLiveSubmission{}, a.submitError
+	}
 	if a.otherWriter && input.Insert {
 		return SharedLiveSubmission{}, ErrSharedLiveTurnUnavailable
 	}
@@ -385,8 +390,57 @@ func TestCUJ_B13_SharedLiveQueueAndInsertFollowTheOriginalTurn(t *testing.T) {
 	t.Run("SameAppServer", testSharedLivePrimary)
 	t.Run("DifferentAppServer", testSharedLiveOtherWriter)
 	t.Run("SplitImageAndCaption", testSharedLiveImageCaption)
+	t.Run("StalledDaemonKeepsPendingImage", testSharedLiveStalledDaemonKeepsPendingImage)
 	t.Run("RestartWhileRunning", testSharedLiveResumeDelivery)
 	t.Run("CompletionBeforeNextProgress", testSharedLiveCompletionBeforeNextProgress)
+}
+
+func testSharedLiveStalledDaemonKeepsPendingImage(t *testing.T) {
+	const peer, thread = "test:owner", "photos"
+	dir := t.TempDir()
+	agent := &sharedLiveJourneyAgent{
+		sharedJourneyAgent: &sharedJourneyAgent{dir: dir, chats: []SharedChat{
+			{ID: thread, Title: "Photo task", WorkDir: dir},
+		}},
+		snapshots: map[string]SharedLiveSnapshot{thread: {Status: "idle"}},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	e := NewEngine("test", agent, []Platform{p}, filepath.Join(dir, "sessions.json"), LangChinese)
+	e.SetDataDir(dir)
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(id, content, want string, images ...ImageAttachment) {
+		t.Helper()
+		prior := len(p.getSent())
+		e.ReceiveMessage(p, &Message{
+			SessionKey: peer, Platform: p.Name(), UserID: "owner", ReplyCtx: "ctx",
+			MessageID: id, Content: content, Images: images,
+		})
+		if got := strings.Join(p.getSent()[prior:], "\n"); !strings.Contains(got, want) {
+			t.Fatalf("after %q, wanted %q, got %q", content, want, got)
+		}
+	}
+	send("browse", "/switch_chat recent", "Photo task")
+	send("select", "1", "已切到")
+	img := ImageAttachment{MimeType: "image/png", Data: []byte("original image")}
+	send("photo", "", "请描述这张图片", img)
+
+	agent.mu.Lock()
+	agent.readError = fmt.Errorf("mock read timeout: %w", ErrSharedLiveDaemonStalled)
+	agent.submitError = fmt.Errorf("mock queue timeout: %w", ErrSharedLiveDaemonStalled)
+	agent.mu.Unlock()
+	send("status", "/status", "Codex 后台对这条聊天无响应")
+	send("caption", "请看图", "发 /new 新开聊天")
+
+	agent.mu.Lock()
+	agent.readError, agent.submitError = nil, nil
+	agent.mu.Unlock()
+	send("caption-retry", "请看图", "已排队 · 第 1 条")
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if len(agent.submissions) != 1 || len(agent.submissions[0].Images) != 1 ||
+		!bytes.Equal(agent.submissions[0].Images[0].Data, img.Data) || agent.submissions[0].Text != "请看图" {
+		t.Fatalf("repeating the caption should submit the original photo once: %+v", agent.submissions)
+	}
 }
 
 func testSharedLiveCompletionBeforeNextProgress(t *testing.T) {

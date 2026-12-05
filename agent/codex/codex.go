@@ -59,6 +59,11 @@ type Agent struct {
 	configEnv         []string // env vars from [projects.agent.options.env] — persists across SetSessionEnv calls
 	sessionEnv        []string
 	mu                sync.RWMutex
+	otherWriterUntil  map[string]time.Time // protected by mu
+
+	recoverMu          sync.Mutex
+	lastRecoverAt      time.Time // protected by recoverMu
+	sharedDaemonWrites sync.RWMutex
 
 	// requestUserInputTimeout is the app_server AskUserQuestion wait
 	// (request_user_input_timeout_mins); always > 0 after New.

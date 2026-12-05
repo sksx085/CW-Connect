@@ -14,6 +14,9 @@ import (
 
 const maxSharedProgressUpdatesPerTurn = 2
 
+// Leave time for a thread-specific probe, a checked daemon restart and one retry.
+const sharedLiveRequestTimeout = 55 * time.Second
+
 type sharedLiveFeedback struct {
 	turnID   string
 	lastAt   time.Time
@@ -160,7 +163,7 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 	if threadID == ContinueSession {
 		threadID = ""
 	}
-	timeout := 22 * time.Second
+	timeout := sharedLiveRequestTimeout
 	if hasAttachments {
 		timeout = 2 * time.Minute
 	}
@@ -171,6 +174,12 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 		var baseline *SharedLiveSnapshot
 		if _, watching := e.sharedLiveWatches.Load(key); !watching {
 			snapshot, err := agent.ReadSharedLive(ctx, threadID)
+			if errors.Is(err, ErrSharedLiveDaemonStalled) {
+				slog.Warn("read shared Codex live status", "project", e.name, "error", err)
+				e.ensureSharedLiveWatch(p, msg, session, agent, nil)
+				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveDaemonStalled))
+				return true
+			}
 			if err == nil {
 				baseline = &snapshot
 			}
@@ -206,6 +215,9 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 		case errors.Is(err, ErrSharedAttachmentUpload):
 			slog.Warn("shared Codex attachment upload failed", "project", e.name, "operation", operation, "error", err)
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedAttachmentUploadFailed))
+		case errors.Is(err, ErrSharedLiveDaemonStalled):
+			slog.Warn("shared Codex message acknowledgement failed", "project", e.name, "operation", operation, "error", err)
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveDaemonStalled))
 		case errors.Is(err, ErrSharedLiveOtherWriter):
 			slog.Info("shared Codex submission is waiting for its configured permissions", "project", e.name)
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedPermissionOtherWriter))
@@ -249,13 +261,17 @@ func (e *Engine) showSharedLiveStatus(p Platform, msg *Message, session *Session
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionNotStarted))
 		return
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 12*time.Second)
+	ctx, cancel := context.WithTimeout(e.ctx, sharedLiveRequestTimeout)
 	defer cancel()
 	snapshot, err := agent.ReadSharedLive(ctx, threadID)
 	if err != nil {
 		slog.Warn("read shared Codex live status", "project", e.name, "error", err)
 		e.ensureSharedLiveWatch(p, msg, session, agent, nil)
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedLiveUnavailable))
+		key := MsgSharedLiveUnavailable
+		if errors.Is(err, ErrSharedLiveDaemonStalled) {
+			key = MsgSharedLiveDaemonStalled
+		}
+		e.reply(p, msg.ReplyCtx, e.i18n.T(key))
 		return
 	}
 	e.ensureSharedLiveWatch(p, msg, session, agent, &snapshot)

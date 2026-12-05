@@ -11,6 +11,7 @@ var ErrSharedLiveOtherWriter = errors.New("another App Server owns the Codex thr
 var ErrSharedLiveTurnUnavailable = errors.New("current Codex turn unavailable on this App Server")
 var ErrSharedAttachmentUpload = errors.New("could not save the attachments to the Codex workspace")
 var ErrSharedLivePermissionDeferred = errors.New("Codex thread is not loaded on the shared App Server")
+var ErrSharedLiveDaemonStalled = errors.New("Codex daemon is unresponsive for this thread")
 
 // SharedLiveChatAgent accesses the Codex thread and its native queue.
 type SharedLiveChatAgent interface {

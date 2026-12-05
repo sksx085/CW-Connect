@@ -260,6 +260,7 @@ const (
 	MsgSharedLiveFailed             MsgKey = "shared_live_failed"
 	MsgSharedLiveInterrupted        MsgKey = "shared_live_interrupted"
 	MsgSharedLiveUnavailable        MsgKey = "shared_live_unavailable"
+	MsgSharedLiveDaemonStalled      MsgKey = "shared_live_daemon_stalled"
 	MsgSharedLiveUnknownTurnStatus  MsgKey = "shared_live_unknown_turn_status"
 	MsgSharedLiveNotice             MsgKey = "shared_live_notice"
 	MsgSharedLiveQueued             MsgKey = "shared_live_queued"
@@ -1034,6 +1035,13 @@ var messages = map[MsgKey]map[Language]string{
 	MsgSharedLiveUnavailable: {
 		LangEnglish: "Codex status is temporarily unavailable.", LangChinese: "暂时读不到 Codex 状态。", LangTraditionalChinese: "暫時讀不到 Codex 狀態。",
 		LangJapanese: "現在 Codex の状態を確認できません。", LangSpanish: "El estado de Codex no está disponible en este momento.",
+	},
+	MsgSharedLiveDaemonStalled: {
+		LangEnglish:            "The Codex daemon is unresponsive for this chat. The desktop may still hold it. This request was paused to protect running work. Try /status or /history before resending, switch away from this chat on desktop, or open a chat with /new.",
+		LangChinese:            "Codex 后台对这条聊天无响应，可能仍被桌面端占用。为保护运行中的任务，本次操作已暂停。重发前可先看 /status 或 /history。也可以在桌面端切出这条聊天，或发 /new 新开聊天。",
+		LangTraditionalChinese: "Codex 背景服務對這個聊天無回應，可能仍被桌面端占用。為保護執行中的任務，本次操作已暫停。重送前可先查看 /status 或 /history。也可以在桌面端切出這個聊天，或傳送 /new 開啟新聊天。",
+		LangJapanese:           "このチャットの Codex デーモンが応答していません。デスクトップ側が使用中の可能性があります。実行中の作業を保護するため、この操作を一時停止しました。再送前に /status や /history を確認するか、デスクトップで別のチャットに切り替えるか、/new で新しいチャットを開いてください。",
+		LangSpanish:            "El servicio de Codex no responde para este chat. Puede que la aplicación de escritorio aún lo esté usando. La operación se pausó para proteger las tareas en curso. Consulta /status o /history antes de reenviar, cambia de chat en el escritorio o abre uno nuevo con /new.",
 	},
 	MsgSharedLiveNotice: {
 		LangEnglish: "「%s」 %s", LangChinese: "「%s」%s", LangTraditionalChinese: "「%s」%s", LangJapanese: "「%s」%s", LangSpanish: "«%s» · %s",

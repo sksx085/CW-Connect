@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,8 +20,15 @@ import (
 
 const sharedLiveReadInterval = 4 * time.Second
 
+type liveDaemonSocket interface {
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+	WriteJSON(any) error
+	ReadMessage() (int, []byte, error)
+}
+
 type liveDaemonRPC struct {
-	ws      *websocket.Conn
+	ws      liveDaemonSocket
 	id      int
 	capture *liveProgressCapture
 	remote  *sharedSSHHost
@@ -35,6 +43,17 @@ type liveDaemonError struct {
 func (e *liveDaemonError) Error() string {
 	return fmt.Sprintf("Codex daemon %s returned RPC error %d", e.Method, e.Code)
 }
+
+type liveDaemonReadError struct {
+	method string
+	cause  error
+}
+
+func (e *liveDaemonReadError) Error() string {
+	return fmt.Sprintf("read %s from Codex daemon: %v", e.method, e.cause)
+}
+
+func (e *liveDaemonReadError) Unwrap() error { return e.cause }
 
 func (rpc *liveDaemonRPC) call(ctx context.Context, method string, params any, result any) error {
 	deadline := time.Now().Add(10 * time.Second)
@@ -60,7 +79,7 @@ func (rpc *liveDaemonRPC) call(ctx context.Context, method string, params any, r
 		}
 		_, frame, err := rpc.ws.ReadMessage()
 		if err != nil {
-			return fmt.Errorf("read %s from Codex daemon: %w", method, err)
+			return &liveDaemonReadError{method: method, cause: err}
 		}
 		if err := json.Unmarshal(frame, &envelope); err != nil {
 			continue
@@ -90,24 +109,29 @@ func (rpc *liveDaemonRPC) call(ctx context.Context, method string, params any, r
 
 func (a *Agent) SharedLiveEnabled() bool { return a.sharedLive }
 
-// app-server proxy carries raw WebSocket bytes over stdio to the existing
-// local control socket. Closing this connection leaves the daemon and turn running.
-func (a *Agent) withSharedDaemon(ctx context.Context, use func(*liveDaemonRPC) error) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+func (a *Agent) sharedDaemonCommand(ctx context.Context, action ...string) (*exec.Cmd, error) {
 	a.mu.RLock()
 	args := append([]string(nil), a.cliExtraArgs...)
 	env := append([]string(nil), a.configEnv...)
 	if a.codexHome != "" {
 		env = append(env, "CODEX_HOME="+a.codexHome)
 	}
-	args = append(args, "app-server", "proxy")
+	cli := a.cmd
+	a.mu.RUnlock()
+	args = append(args, "app-server")
+	return appServerProcess(ctx, a.sharedSSH, cli, "", append(args, action...), env)
+}
+
+// app-server proxy carries raw WebSocket bytes over stdio to the existing
+// local control socket. Closing this connection leaves the daemon and turn running.
+func (a *Agent) withSharedDaemon(ctx context.Context, use func(*liveDaemonRPC) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	args := []string{"proxy"}
 	if a.sharedChatSocket != "" {
 		args = append(args, "--sock", a.sharedChatSocket)
 	}
-	cli := a.cmd
-	a.mu.RUnlock()
-	cmd, err := appServerProcess(ctx, a.sharedSSH, cli, "", args, env)
+	cmd, err := a.sharedDaemonCommand(ctx, args...)
 	if err != nil {
 		return err
 	}
@@ -180,17 +204,19 @@ func (rpc *liveDaemonRPC) thread(ctx context.Context, method string, params map[
 }
 
 type liveItem struct {
-	ID    string `json:"id"`
-	Type  string `json:"type"`
-	Phase string `json:"phase"`
-	Text  string `json:"text"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Phase    string `json:"phase"`
+	Text     string `json:"text"`
+	ClientID string `json:"clientId"`
 }
 
 type liveTurn struct {
-	ID          string `json:"id"`
-	Status      string `json:"status"`
-	StartedAt   *int64 `json:"startedAt"`
-	CompletedAt *int64 `json:"completedAt"`
+	ID          string     `json:"id"`
+	Status      string     `json:"status"`
+	StartedAt   *int64     `json:"startedAt"`
+	CompletedAt *int64     `json:"completedAt"`
+	Items       []liveItem `json:"items"`
 }
 
 func (turn liveTurn) hasUnfinishedHistory() bool {
@@ -379,12 +405,8 @@ func (rpc *liveDaemonRPC) snapshot(ctx context.Context, threadID string) (core.S
 	return status, nil
 }
 
-func (a *Agent) ReadSharedLive(ctx context.Context, threadID string) (snapshot core.SharedLiveSnapshot, err error) {
-	err = a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
-		snapshot, err = rpc.snapshot(ctx, threadID)
-		return err
-	})
-	return
+func (a *Agent) ReadSharedLive(ctx context.Context, threadID string) (core.SharedLiveSnapshot, error) {
+	return a.readSharedLive(ctx, threadID, a.sharedLiveRecovery())
 }
 
 func (a *Agent) WatchSharedLive(ctx context.Context, threadID string, update func(core.SharedLiveSnapshot) bool) error {
@@ -404,7 +426,10 @@ func (a *Agent) WatchSharedLive(ctx context.Context, threadID string, update fun
 			if !subscribed && (snapshot.Status == "active" || snapshot.Status == "idle") {
 				// An already loaded thread can have public tool and commentary
 				// events that aren't part of its stored history yet.
-				_, err := rpc.thread(ctx, "thread/resume", map[string]any{"threadId": threadID, "excludeTurns": true})
+				err := a.withSharedDaemonWrite(func() error {
+					_, err := rpc.thread(ctx, "thread/resume", map[string]any{"threadId": threadID, "excludeTurns": true})
+					return err
+				})
 				if err != nil {
 					return err
 				}
@@ -423,19 +448,8 @@ func (a *Agent) WatchSharedLive(ctx context.Context, threadID string, update fun
 	})
 }
 
-func (a *Agent) SubmitSharedLive(ctx context.Context, threadID string, settings core.SharedChatSettings, input core.SharedLiveInput) (result core.SharedLiveSubmission, err error) {
-	result = core.SharedLiveSubmission{ThreadID: threadID, Position: -1}
-	if threadID == "" && input.Insert {
-		return result, core.ErrSharedLiveNoActiveTurn
-	}
-	err = a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
-		if input.Insert {
-			return rpc.insert(ctx, result.ThreadID, input)
-		}
-		result, err = a.queueSharedLive(ctx, rpc, threadID, settings, input)
-		return err
-	})
-	return
+func (a *Agent) SubmitSharedLive(ctx context.Context, threadID string, settings core.SharedChatSettings, input core.SharedLiveInput) (core.SharedLiveSubmission, error) {
+	return a.submitSharedLive(ctx, threadID, settings, input, a.sharedLiveRecovery())
 }
 
 func (a *Agent) queueSharedLive(ctx context.Context, rpc *liveDaemonRPC, threadID string, settings core.SharedChatSettings, input core.SharedLiveInput) (core.SharedLiveSubmission, error) {
@@ -527,6 +541,9 @@ func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, th
 	if err != nil {
 		return liveThread{}, err
 	}
+	if a.cachedSharedOtherWriter(threadID, thread.Status.Type == "notLoaded" && settings.Permission == "") {
+		return thread, core.ErrSharedLiveOtherWriter
+	}
 	if thread.Status.Type != "notLoaded" {
 		return thread, nil
 	}
@@ -542,6 +559,7 @@ func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, th
 		var daemonErr *liveDaemonError
 		if errors.As(err, &daemonErr) && daemonErr.Code == -32600 &&
 			strings.Contains(strings.ToLower(daemonErr.Message), "already has an active writer") {
+			a.rememberSharedOtherWriter(threadID)
 			return thread, fmt.Errorf("%w: %w", core.ErrSharedLiveOtherWriter, err)
 		}
 		return liveThread{}, err
@@ -550,6 +568,33 @@ func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, th
 		return liveThread{}, fmt.Errorf("Codex daemon resumed in a different workspace")
 	}
 	return loaded, nil
+}
+
+const sharedOtherWriterTTL = 2 * time.Minute
+
+func (a *Agent) cachedSharedOtherWriter(threadID string, canSkipResume bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if canSkipResume && time.Now().Before(a.otherWriterUntil[threadID]) {
+		return true
+	}
+	delete(a.otherWriterUntil, threadID)
+	return false
+}
+
+func (a *Agent) rememberSharedOtherWriter(threadID string) {
+	now := time.Now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.otherWriterUntil == nil {
+		a.otherWriterUntil = make(map[string]time.Time)
+	}
+	for id, until := range a.otherWriterUntil {
+		if !now.Before(until) {
+			delete(a.otherWriterUntil, id)
+		}
+	}
+	a.otherWriterUntil[threadID] = now.Add(sharedOtherWriterTTL)
 }
 
 func sharedPermissionSandbox(permission core.SharedChatPermission) (string, error) {
@@ -566,15 +611,18 @@ func sharedPermissionSandbox(permission core.SharedChatPermission) (string, erro
 }
 
 func (a *Agent) SetSharedLivePermission(ctx context.Context, threadID string, permission core.SharedChatPermission) error {
-	return a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
-		thread, err := rpc.thread(ctx, "thread/read", map[string]any{"threadId": threadID})
-		if err != nil {
-			return err
-		}
-		if thread.Status.Type == "notLoaded" {
-			return core.ErrSharedLivePermissionDeferred
-		}
-		return rpc.setPermission(ctx, thread.ID, permission)
+	return a.withSharedDaemonWrite(func() error {
+		a.cachedSharedOtherWriter(threadID, false)
+		return a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
+			thread, err := rpc.thread(ctx, "thread/read", map[string]any{"threadId": threadID})
+			if err != nil {
+				return err
+			}
+			if thread.Status.Type == "notLoaded" {
+				return core.ErrSharedLivePermissionDeferred
+			}
+			return rpc.setPermission(ctx, thread.ID, permission)
+		})
 	})
 }
 
@@ -665,11 +713,13 @@ func (rpc *liveDaemonRPC) insert(ctx context.Context, threadID string, input cor
 }
 
 func (a *Agent) SetSharedLivePreferences(ctx context.Context, threadID string, settings core.SharedChatSettings, model, effort bool) error {
-	return a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
-		if _, err := a.loadSharedLiveThread(ctx, rpc, threadID, settings); err != nil {
-			return err
-		}
-		return rpc.setPreferences(ctx, threadID, settings, model, effort)
+	return a.withSharedDaemonWrite(func() error {
+		return a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
+			if _, err := a.loadSharedLiveThread(ctx, rpc, threadID, settings); err != nil {
+				return err
+			}
+			return rpc.setPreferences(ctx, threadID, settings, model, effort)
+		})
 	})
 }
 
