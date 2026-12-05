@@ -197,6 +197,46 @@ func TestCUJ_B9_SharedChatWorkspaceHistoryAndModel(t *testing.T) {
 		settings.Model != "model-two" || settings.ReasoningEffort != "high" {
 		t.Fatalf("shared selection was not persisted: %s %+v", active.GetAgentSessionID(), settings)
 	}
+
+	t.Run("SuggestsCorrectionWhenSkillCatalogFails", testSharedChatCommandSuggestions)
+}
+
+type unavailableSharedSkillCatalog struct{ *sharedJourneyAgent }
+
+func (*unavailableSharedSkillCatalog) ListSkills(context.Context) ([]*Skill, error) {
+	return nil, errors.New("skills initialize: EOF")
+}
+
+func testSharedChatCommandSuggestions(t *testing.T) {
+	dir := t.TempDir()
+	agent := &unavailableSharedSkillCatalog{&sharedJourneyAgent{dir: dir, chats: []SharedChat{
+		{ID: "existing-chat", Title: "Existing topic", WorkDir: dir},
+	}}}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	e := NewEngine("test", agent, []Platform{p}, "", LangChinese)
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(text string, expected ...string) {
+		t.Helper()
+		before := len(p.getSent())
+		e.ReceiveMessage(p, &Message{SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", Content: text, ReplyCtx: "ctx"})
+		replies := p.getSent()[before:]
+		if len(replies) != len(expected) {
+			t.Fatalf("sending %q yielded %q; expected replies containing %q", text, replies, expected)
+		}
+		for i, want := range expected {
+			if !strings.Contains(replies[i], want) || strings.Contains(replies[i], "EOF") {
+				t.Fatalf("sending %q yielded %q; expected replies containing %q", text, replies, expected)
+			}
+		}
+	}
+	send("/swicth_chat", "您是不是想输入 `/switch_chat`？")
+	send("/stauts", "您是不是想输入 `/status`？")
+	send("/not_a_real_command", "发 `/help` 查看可用命令")
+	e.SetDisabledCommands([]string{"switch_reasoning"})
+	send("/switch_resoning", "发 `/help` 查看可用命令")
+	send("/switch_chat recent", "选择 Codex 聊天")
+	send("1", "Existing topic", "Codex 聊天历史")
+	send("/now", "当前 Codex 聊天 · Existing topic")
 }
 
 func TestCUJ_B11_SharedReasoningResetsForAnIncompatibleModel(t *testing.T) {

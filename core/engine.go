@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1232,10 +1233,9 @@ func resolveDisabledCmds(cmds []string) map[string]bool {
 			for _, bc := range builtinCommands {
 				m[bc.id] = true
 			}
-			m["switch_chat"], m["switch_model"], m["switch_reasoning"] = true, true, true
-			m["now"] = true
-			m["permissions"] = true
-			m["progress"] = true
+			for _, name := range sharedChatCommandNames {
+				m[name] = true
+			}
 			m["bug_collect"] = true
 			return m
 		}
@@ -7389,12 +7389,12 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 
 	cmdID := matchPrefix(cmd, builtinCommands)
 
-	switch cmd {
-	case "switch_chat", "switch_model", "switch_reasoning", "now", "permissions", "progress":
+	switch {
+	case slices.Contains(sharedChatCommandNames, cmd):
 		if _, enabled := e.sharedWorkflow(p, msg.UserID); enabled {
 			cmdID = cmd
 		}
-	case "bug_collect":
+	case cmd == "bug_collect":
 		if p.Name() == "weixin" {
 			cmdID = cmd
 		}
@@ -7553,6 +7553,10 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		}
 		registry, err := e.skillsForMessage(p, msg)
 		if err != nil {
+			if e.replySharedCommandHint(p, msg, cmd, args, nil) {
+				slog.Warn("skill: load catalog for slash command", "project", e.name, "error", err)
+				return true
+			}
 			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
 			return true
 		}
@@ -7568,6 +7572,9 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 				"user_id", msg.UserID, "platform", msg.Platform,
 				"project", e.name, "command", skill.Name, "type", "skill")
 			e.executeSkill(p, msg, skill, args)
+			return true
+		}
+		if e.replySharedCommandHint(p, msg, cmd, args, registry) {
 			return true
 		}
 		// Not a cc-connect command — notify user, then fall through to agent

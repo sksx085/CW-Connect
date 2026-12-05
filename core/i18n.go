@@ -345,6 +345,9 @@ const (
 	MsgLangInvalid               MsgKey = "lang_invalid"
 	MsgLangCurrent               MsgKey = "lang_current"
 	MsgUnknownCommand            MsgKey = "unknown_command"
+	MsgCommandSuggestion         MsgKey = "command_suggestion"
+	MsgCommandCheckSpelling      MsgKey = "command_check_spelling"
+	MsgCommandSeeHelp            MsgKey = "command_see_help"
 	MsgWelcome                   MsgKey = "welcome"
 	MsgHelp                      MsgKey = "message_help" // change from "help", which is used now for builtin command help
 	MsgHelpTitle                 MsgKey = "help_title"
@@ -1606,6 +1609,27 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "`%s` 不是 cc-connect 命令，已轉發給 Agent 處理...",
 		LangJapanese:           "`%s` は cc-connect のコマンドではありません。エージェントに転送します...",
 		LangSpanish:            "`%s` no es un comando de cc-connect, reenviando al agente...",
+	},
+	MsgCommandSuggestion: {
+		LangEnglish:            "Did you mean %s? Send the correct command to continue.",
+		LangChinese:            "您是不是想输入 %s？请重新发送正确的命令。",
+		LangTraditionalChinese: "您是不是想輸入 %s？請重新傳送正確的指令。",
+		LangJapanese:           "%s のことですか？正しいコマンドを送ってください。",
+		LangSpanish:            "¿Quisiste decir %s? Envía el comando correcto para continuar.",
+	},
+	MsgCommandCheckSpelling: {
+		LangEnglish:            "I couldn't find that command. Check the spelling.",
+		LangChinese:            "没有识别到这条命令。请检查拼写。",
+		LangTraditionalChinese: "沒有找到這個指令。請檢查拼字。",
+		LangJapanese:           "コマンドが見つかりません。つづりを確認してください。",
+		LangSpanish:            "No encontré ese comando. Comprueba cómo está escrito.",
+	},
+	MsgCommandSeeHelp: {
+		LangEnglish:            "Send `/help` to see available commands.",
+		LangChinese:            "发 `/help` 查看可用命令。",
+		LangTraditionalChinese: "傳送 `/help` 查看可用指令。",
+		LangJapanese:           "`/help` で使えるコマンドを確認できます。",
+		LangSpanish:            "Envía `/help` para ver los comandos disponibles.",
 	},
 	MsgWelcome: {
 		LangEnglish:            "👋 Hi! I'm cc-connect, bridging you to **%s**.\n\nJust send a message to chat with the agent. Type /help to see built-in commands.",
