@@ -508,11 +508,11 @@ func (e *Engine) activateSharedChat(p Platform, msg *Message, agent SharedChatAg
 			location = e.sharedHostLabel(menu.host) + " / " + location
 		}
 	}
+	menu.history = sharedHistoryView{host: menu.host.ID, thread: chat.ID}
 	e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSharedSelected, e.sharedTitle(chat), location))
 	if liveEnabled {
-		e.showSharedLiveStatus(p, msg, e.sessions.GetOrCreateActive(msg.SessionKey), live)
+		e.showSharedLiveStatusOnSwitch(p, msg, e.sessions.GetOrCreateActive(msg.SessionKey), live)
 	}
-	e.previewSharedChat(p, msg, agent, menu, chat, 2)
 }
 
 func (e *Engine) sharedWorkspaceAvailable(agent SharedChatAgent, dir string) bool {

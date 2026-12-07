@@ -90,10 +90,11 @@ type sharedLiveWatch struct {
 	agent     SharedLiveChatAgent
 	platform  Platform
 
-	mu       sync.Mutex
-	replyCtx any
-	touched  time.Time
-	closed   bool
+	mu            sync.Mutex
+	replyCtx      any
+	touched       time.Time
+	closed        bool
+	resetBaseline bool
 }
 
 func liveChatAgent(agent SharedChatAgent) (SharedLiveChatAgent, bool) {
@@ -256,6 +257,14 @@ func (e *Engine) handleSharedLiveMessage(p Platform, msg *Message, content strin
 }
 
 func (e *Engine) showSharedLiveStatus(p Platform, msg *Message, session *Session, agent SharedLiveChatAgent) {
+	e.showSharedLiveStatusWithOptions(p, msg, session, agent, false)
+}
+
+func (e *Engine) showSharedLiveStatusOnSwitch(p Platform, msg *Message, session *Session, agent SharedLiveChatAgent) {
+	e.showSharedLiveStatusWithOptions(p, msg, session, agent, true)
+}
+
+func (e *Engine) showSharedLiveStatusWithOptions(p Platform, msg *Message, session *Session, agent SharedLiveChatAgent, resetBaseline bool) {
 	threadID := session.GetAgentSessionID()
 	if threadID == "" || threadID == ContinueSession {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionNotStarted))
@@ -266,7 +275,7 @@ func (e *Engine) showSharedLiveStatus(p Platform, msg *Message, session *Session
 	snapshot, err := agent.ReadSharedLive(ctx, threadID)
 	if err != nil {
 		slog.Warn("read shared Codex live status", "project", e.name, "error", err)
-		e.ensureSharedLiveWatch(p, msg, session, agent, nil)
+		e.ensureSharedLiveWatchWithOptions(p, msg, session, agent, nil, resetBaseline)
 		key := MsgSharedLiveUnavailable
 		if errors.Is(err, ErrSharedLiveDaemonStalled) {
 			key = MsgSharedLiveDaemonStalled
@@ -274,7 +283,7 @@ func (e *Engine) showSharedLiveStatus(p Platform, msg *Message, session *Session
 		e.reply(p, msg.ReplyCtx, e.i18n.T(key))
 		return
 	}
-	e.ensureSharedLiveWatch(p, msg, session, agent, &snapshot)
+	e.ensureSharedLiveWatchWithOptions(p, msg, session, agent, &snapshot, resetBaseline)
 	e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSharedLiveStatus, e.i18n.T(sharedLiveState(snapshot)), snapshot.Pending))
 }
 
@@ -314,6 +323,10 @@ func endedSharedLiveTurn(status string) MsgKey {
 }
 
 func (e *Engine) ensureSharedLiveWatch(p Platform, msg *Message, session *Session, agent SharedLiveChatAgent, initial *SharedLiveSnapshot) {
+	e.ensureSharedLiveWatchWithOptions(p, msg, session, agent, initial, false)
+}
+
+func (e *Engine) ensureSharedLiveWatchWithOptions(p Platform, msg *Message, session *Session, agent SharedLiveChatAgent, initial *SharedLiveSnapshot, resetBaseline bool) {
 	key := sharedLiveWatchKey{peer: msg.SessionKey, host: session.sharedChatSettings().Host, thread: session.GetAgentSessionID()}
 	if key.thread == "" || key.thread == ContinueSession {
 		return
@@ -327,7 +340,15 @@ func (e *Engine) ensureSharedLiveWatch(p Platform, msg *Message, session *Sessio
 		if !loaded {
 			var seen map[string]bool
 			var pending []sharedLiveCompletion
-			if saved := e.loadSharedLiveCheckpoint(candidate); saved != nil {
+			if resetBaseline {
+				// Switching chats starts from the target chat's current state
+				// instead of replaying earlier turns completed before the switch.
+				e.removeSharedLiveCheckpoint(candidate)
+				if initial != nil {
+					seen = sharedLiveSeenTurns(*initial)
+					e.saveSharedLiveCheckpoint(candidate, seen, nil)
+				}
+			} else if saved := e.loadSharedLiveCheckpoint(candidate); saved != nil {
 				seen = make(map[string]bool, len(saved.Seen))
 				for _, id := range saved.Seen {
 					seen[id] = true
@@ -346,6 +367,9 @@ func (e *Engine) ensureSharedLiveWatch(p Platform, msg *Message, session *Sessio
 		closed := watch.closed
 		if !closed {
 			watch.title, watch.replyCtx, watch.touched = candidate.title, msg.ReplyCtx, time.Now()
+			if resetBaseline {
+				watch.resetBaseline = true
+			}
 		}
 		watch.mu.Unlock()
 		if !closed {
@@ -391,6 +415,17 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 			}
 			retryDelay = 4 * time.Second
 			state := sharedLiveState(snapshot)
+			w.mu.Lock()
+			doReset := w.resetBaseline
+			w.resetBaseline = false
+			w.mu.Unlock()
+			if doReset {
+				seen = sharedLiveSeenTurns(snapshot)
+				pending = nil
+				feedback = sharedLiveFeedback{}
+				e.saveSharedLiveCheckpoint(w, seen, nil)
+				lastState, hadSnapshot = state, true
+			}
 			if !hadSnapshot {
 				seen = sharedLiveSeenTurns(snapshot)
 				e.saveSharedLiveCheckpoint(w, seen, pending)

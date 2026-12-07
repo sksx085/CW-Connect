@@ -123,3 +123,75 @@ func TestSharedLiveProgressCapsUpdatesPerTurn(t *testing.T) {
 		t.Fatal("new turn should reset the per-turn progress cap")
 	}
 }
+
+func TestSwitchChatResetsLiveWatchBaselineAndSkipsOldHistory(t *testing.T) {
+	dir := t.TempDir()
+	const threadID = "stale-thread"
+	updates := make(chan SharedLiveSnapshot, 4)
+	agent := &sharedLiveJourneyAgent{
+		sharedJourneyAgent: &sharedJourneyAgent{
+			dir: dir,
+			chats: []SharedChat{
+				{ID: threadID, Title: "Existing topic", WorkDir: dir},
+			},
+		},
+		snapshots: map[string]SharedLiveSnapshot{
+			threadID: {
+				Status: "idle",
+				RecentTurns: []SharedLiveTurn{
+					{ID: "turn-old-2", Status: "completed"},
+					{ID: "turn-old-1", Status: "completed"},
+				},
+			},
+		},
+		updates: map[string]chan SharedLiveSnapshot{threadID: updates},
+	}
+	p := &sharedJourneyPlatform{stubPlatformEngine{n: "test"}}
+	store := filepath.Join(dir, "sessions.json")
+	e := NewEngine("test", agent, []Platform{p}, store, LangChinese)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	// Pre-populate a stale checkpoint with an old pending turn as if the user
+	// had watched this chat earlier and left while desktop turns accumulated.
+	staleWatch := &sharedLiveWatch{
+		key:      sharedLiveWatchKey{peer: "test:owner", thread: threadID},
+		userID:   "owner",
+		platform: p,
+	}
+	e.saveSharedLiveCheckpoint(staleWatch, map[string]bool{"turn-old-0": true}, []sharedLiveCompletion{
+		{ID: "turn-old-1", Status: "completed"},
+	})
+
+	send := func(text string) {
+		e.ReceiveMessage(p, &Message{SessionKey: "test:owner", Platform: p.Name(), UserID: "owner", Content: text, ReplyCtx: "ctx"})
+	}
+	env := &cujEnv{t: t, engine: e, plat: &p.stubPlatformEngine}
+	send("/switch_chat recent")
+	env.waitFor("chat list", 2*time.Second, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "Existing topic")
+	})
+	send("1")
+	env.waitFor("switch status", 2*time.Second, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "已切到")
+	})
+
+	// Push an updated snapshot with a new turn completed after switching.
+	updates <- SharedLiveSnapshot{
+		Status: "idle",
+		RecentTurns: []SharedLiveTurn{
+			{ID: "turn-fresh", Status: "completed"},
+			{ID: "turn-old-2", Status: "completed"},
+			{ID: "turn-old-1", Status: "completed"},
+		},
+	}
+	env.waitFor("new turn delivered", 2*time.Second, func() bool {
+		return strings.Contains(strings.Join(p.getSent(), "\n"), "Final reply for turn-fresh")
+	})
+
+	all := strings.Join(p.getSent(), "\n")
+	for _, forbidden := range []string{"Final reply for turn-old-1", "Final reply for turn-old-2", "latest desktop turn"} {
+		if strings.Contains(all, forbidden) {
+			t.Fatalf("switch should not send prior history or stale pending turns (%q): %s", forbidden, all)
+		}
+	}
+}

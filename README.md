@@ -13,7 +13,7 @@
 | Codex 常用命令 | 发 `/codex` 查看常用入口。`/resume` 打开选聊菜单，`/rename 新标题` 更新原聊天标题，`/compact` 压缩空闲聊天的上下文。 |
 | Codex 目标 | 发 `@goal 目标内容` 给当前聊天设目标，发 `@goal` 查看。用 `@goal edit 新目标`、`@goal pause`、`@goal resume`、`@goal clear` 管理。`/goal` 也可用。 |
 | 查看当前聊天 | 发 `/now`，查看当前选中的 Codex 聊天、主机和工作区。 |
-| 续聊与历史同步 | 切入时读取最新文字历史。新消息写回原来的 Codex 会话和工作环境。`/history more` 可继续翻看历史。 |
+| 续聊与历史查看 | 切入聊天时不自动刷出旧记录，新消息直接写回原来的 Codex 会话和工作环境；需要时发 `/history`（及 `/history more`）按需查看历史。 |
 | 按聊天设置模型和推理档位 | 发 `/switch_model` 或 `/switch_reasoning`，从对应主机的模型和支持档位中选择。更改在后续轮次生效。 |
 | 按聊天设置权限 | 发 `/permissions workspace` 允许 Codex 读写工作区，或发 `/permissions read-only` 切换到只读。设置保存到当前聊天，后续轮次沿用。 |
 | 看实时状态 | 切入聊天时显示处理中、等待确认、完成等状态和排队条数。`/status` 可随时查看。 |

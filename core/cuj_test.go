@@ -170,6 +170,13 @@ func TestCUJ_B9_SharedChatWorkspaceHistoryAndModel(t *testing.T) {
 	send("2")
 	await("Second topic")
 	send("1")
+	await("Switched to Second topic in second")
+	for _, sent := range p.getSent() {
+		if strings.Contains(sent, "second-native latest desktop turn") {
+			t.Fatalf("switching chats should not automatically dump prior history, got %v", p.getSent())
+		}
+	}
+	send("/history")
 	await("second-native latest desktop turn")
 	send("/history more")
 	await("second-native first exchange")
@@ -235,7 +242,8 @@ func testSharedChatCommandSuggestions(t *testing.T) {
 	e.SetDisabledCommands([]string{"switch_reasoning"})
 	send("/switch_resoning", "发 `/help` 查看可用命令")
 	send("/switch_chat recent", "选择 Codex 聊天")
-	send("1", "Existing topic", "Codex 聊天历史")
+	send("1", "Existing topic")
+	send("/history", "Codex 聊天历史")
 	send("/now", "当前 Codex 聊天 · Existing topic")
 }
 
@@ -956,7 +964,8 @@ func TestCUJ_B12_SharedChatsKeepHostsSeparate(t *testing.T) {
 	send("/switch_chat", "2. Mac mini")
 	send("2", "Mac mini\nWhich Codex chat?")
 	send("2", "Mini topic")
-	send("1", "Mac mini native history")
+	send("1", "Switched to Mini topic in Mac mini / mini-project")
+	send("/history", "Mac mini native history")
 	send("/now", "Current Codex chat · Mini topic\nHost · Mac mini\nWorkspace · "+remoteDir)
 	send("/switch_model", "1. mini-model")
 	send("1", "next turn in this chat will use mini-model")
@@ -966,13 +975,14 @@ func TestCUJ_B12_SharedChatsKeepHostsSeparate(t *testing.T) {
 	send("/now", "Current Codex chat · Mini topic\nHost · Mac mini\nWorkspace · "+remoteDir)
 	send("1", "MacBook\nWhich Codex chat?")
 	send("2", "MacBook topic")
-	send("1", nativeID+" latest desktop turn")
+	send("1", "Switched to MacBook topic in MacBook /")
+	send("/history", nativeID+" latest desktop turn")
 	send("/now", "Current Codex chat · MacBook topic\nHost · MacBook\nWorkspace · "+localDir)
 	send("/switch_model current", "uses the Codex default model")
 	send("/switch_chat", "2. Mac mini")
 	send("2", "Mac mini\nWhich Codex chat?")
 	send("2", "Mini topic")
-	send("1", "Mac mini native history")
+	send("1", "Switched to Mini topic in Mac mini / mini-project")
 	send("/switch_model current", "mini-model")
 
 	active := NewSessionManager(snapshot).GetOrCreateActive(key)
