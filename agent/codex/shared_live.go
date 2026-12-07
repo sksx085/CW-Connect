@@ -19,6 +19,7 @@ import (
 )
 
 const sharedLiveReadInterval = 4 * time.Second
+const sharedLiveIdleSeconds = 10 * 60
 
 type liveDaemonSocket interface {
 	SetReadDeadline(time.Time) error
@@ -413,39 +414,49 @@ func (a *Agent) WatchSharedLive(ctx context.Context, threadID string, update fun
 	return a.withSharedDaemon(ctx, func(rpc *liveDaemonRPC) error {
 		ticker := time.NewTicker(sharedLiveReadInterval)
 		defer ticker.Stop()
-		rpc.capture = &liveProgressCapture{threadID: threadID}
-		subscribed := false
-		for {
-			snapshot, err := rpc.snapshot(ctx, threadID)
+		return a.watchSharedLive(ctx, rpc, threadID, ticker.C, update)
+	})
+}
+
+func (a *Agent) watchSharedLive(ctx context.Context, rpc *liveDaemonRPC, threadID string, polls <-chan time.Time, update func(core.SharedLiveSnapshot) bool) error {
+	rpc.capture = &liveProgressCapture{threadID: threadID}
+	subscribed := false
+	for {
+		snapshot, err := rpc.snapshot(ctx, threadID)
+		if err != nil {
+			return err
+		}
+		switch {
+		case snapshot.Status == "notLoaded":
+			subscribed = false
+		case snapshot.Status == "active" && !subscribed:
+			// Public progress events may arrive before they reach stored history.
+			err := a.withSharedDaemonWrite(func() error {
+				_, err := rpc.thread(ctx, "thread/resume", map[string]any{"threadId": threadID, "excludeTurns": true})
+				return err
+			})
 			if err != nil {
 				return err
 			}
-			if !update(snapshot) {
-				return nil
+			subscribed = true
+			rpc.capture.historyTurn = ""
+		case snapshot.Status != "active" && subscribed:
+			// An idle subscription prevents native unloading and holds the
+			// thread's writer lock. Continue polling without a subscription.
+			if err := rpc.call(ctx, "thread/unsubscribe", map[string]any{"threadId": threadID}, nil); err != nil {
+				return err // Closing the connection also drops the subscription.
 			}
-			if !subscribed && (snapshot.Status == "active" || snapshot.Status == "idle") {
-				// An already loaded thread can have public tool and commentary
-				// events that aren't part of its stored history yet.
-				err := a.withSharedDaemonWrite(func() error {
-					_, err := rpc.thread(ctx, "thread/resume", map[string]any{"threadId": threadID, "excludeTurns": true})
-					return err
-				})
-				if err != nil {
-					return err
-				}
-				subscribed = true
-				// Include any items persisted before the subscription arrived.
-				rpc.capture.historyTurn = ""
-			} else if snapshot.Status == "notLoaded" {
-				subscribed = false
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-ticker.C:
-			}
+			subscribed = false
 		}
-	})
+		if !update(snapshot) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-polls:
+		}
+	}
 }
 
 func (a *Agent) SubmitSharedLive(ctx context.Context, threadID string, settings core.SharedChatSettings, input core.SharedLiveInput) (core.SharedLiveSubmission, error) {
@@ -523,7 +534,10 @@ func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, th
 		a.mu.RLock()
 		mode, profile := a.mode, a.permissionProfile
 		a.mu.RUnlock()
-		params := map[string]any{"cwd": dir, "ephemeral": false}
+		params := map[string]any{
+			"cwd": dir, "ephemeral": false,
+			"config": map[string]any{"thread_unload_delay_secs": sharedLiveIdleSeconds},
+		}
 		if permissionMode != "" {
 			params["approvalPolicy"] = "never"
 			params["sandbox"] = permissionMode
@@ -549,7 +563,10 @@ func (a *Agent) loadSharedLiveThread(ctx context.Context, rpc *liveDaemonRPC, th
 	}
 	// Resuming can dispatch work already in the native queue. Apply an
 	// explicit permission choice as part of loading the chat.
-	params := map[string]any{"threadId": threadID, "excludeTurns": true}
+	params := map[string]any{
+		"threadId": threadID, "excludeTurns": true,
+		"config": map[string]any{"thread_unload_delay_secs": sharedLiveIdleSeconds},
+	}
 	if permissionMode != "" {
 		params["approvalPolicy"] = "never"
 		params["sandbox"] = permissionMode

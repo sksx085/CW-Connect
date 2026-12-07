@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/gorilla/websocket"
@@ -193,6 +194,9 @@ func TestSharedLiveQueueKeepsTheOriginalThread(t *testing.T) {
 				case "thread/read":
 					return json.RawMessage(`{"thread":{"id":"shared","cwd":"/workspace","status":{"type":"notLoaded"}}}`)
 				case "thread/resume":
+					if !strings.Contains(string(params), `"thread_unload_delay_secs":600`) {
+						t.Errorf("Cold resume did not set a ten-minute idle timeout: %s", params)
+					}
 					if tt.permission != "" {
 						sandbox, _ := sharedPermissionSandbox(tt.permission)
 						if !strings.Contains(string(params), `"approvalPolicy":"never"`) ||
@@ -254,6 +258,9 @@ func TestSharedLiveNewChatUsesItsSavedPermission(t *testing.T) {
 			!strings.Contains(string(params), `"sandbox":"read-only"`) || strings.Contains(string(params), `"permissions"`) {
 			t.Errorf("Expected the explicit read-only preset to override the agent defaults, got %s %s", method, params)
 		}
+		if !strings.Contains(string(params), `"thread_unload_delay_secs":600`) {
+			t.Errorf("New chat did not set a ten-minute idle timeout: %s", params)
+		}
 		return json.RawMessage(`{"thread":{"id":"created","cwd":"/workspace","status":{"type":"idle"}}}`)
 	})
 	a := &Agent{mode: "suggest", permissionProfile: "agent-default"}
@@ -261,6 +268,57 @@ func TestSharedLiveNewChatUsesItsSavedPermission(t *testing.T) {
 		core.SharedChatSettings{WorkDir: "/workspace", Permission: core.SharedChatPermissionReadOnly})
 	if err != nil || thread.ID != "created" {
 		t.Fatalf("start thread = %+v, %v", thread, err)
+	}
+}
+
+func TestSharedLiveWatchReleasesIdleSubscription(t *testing.T) {
+	statuses := []string{"idle", "active", "active", "idle", "idle", "notLoaded", "active", "idle", "notLoaded"}
+	wantSubscriptions := []string{"", "thread/resume", "", "thread/unsubscribe", "", "", "thread/resume", "thread/unsubscribe", ""}
+	polls := make(chan time.Time, len(statuses)-1)
+	for range cap(polls) {
+		polls <- time.Time{}
+	}
+
+	var index int
+	var subscriptions []string
+	socket := &scriptedLiveSocket{serve: func(method string, params map[string]any) any {
+		if params["threadId"] != "shared" {
+			t.Fatalf("%s changed the thread: %v", method, params)
+		}
+		switch method {
+		case "thread/turns/list", "thread/queue/list":
+			return liveEmptyData
+		case "thread/read":
+			return liveThreadResponse("shared", statuses[index])
+		case "thread/resume":
+			subscriptions = append(subscriptions, method)
+			return liveThreadResponse("shared", statuses[index])
+		case "thread/unsubscribe":
+			subscriptions = append(subscriptions, method)
+			return map[string]any{"status": "unsubscribed"}
+		default:
+			t.Fatalf("Unexpected daemon method: %s", method)
+			return nil
+		}
+	}}
+	rpc := &liveDaemonRPC{ws: socket}
+	a := &Agent{}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := a.watchSharedLive(ctx, rpc, "shared", polls, func(snapshot core.SharedLiveSnapshot) bool {
+		if snapshot.Status != statuses[index] {
+			t.Fatalf("Poll %d status = %s, want %s", index, snapshot.Status, statuses[index])
+		}
+		want := wantSubscriptions[index]
+		if (want == "" && len(subscriptions) != 0) || (want != "" && !slices.Equal(subscriptions, []string{want})) {
+			t.Fatalf("Poll %d (%s) subscription actions = %v, want %q", index, snapshot.Status, subscriptions, want)
+		}
+		subscriptions = nil
+		index++
+		return index < len(statuses)
+	})
+	if err != nil || index != len(statuses) {
+		t.Fatalf("Watch stopped after %d polls: %v", index, err)
 	}
 }
 
