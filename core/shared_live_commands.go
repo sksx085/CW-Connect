@@ -404,6 +404,7 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 	hadSnapshot := seen != nil
 	firstSnapshot := initial == nil
 	backoff, hasBackoff := w.platform.(OutboundBackoffReporter)
+	routes, checksRoutes := w.platform.(OutboundReplyAvailability)
 	outboundPaused := func() bool {
 		return hasBackoff && time.Now().Before(backoff.OutboundBackoffUntil())
 	}
@@ -450,6 +451,10 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 			w.mu.Lock()
 			replyCtx, touched, title := w.replyCtx, w.touched, w.title
 			w.mu.Unlock()
+			canDeliver := !checksRoutes || routes.OutboundReplyAvailable(replyCtx)
+			if !canDeliver && len(pending) > 0 {
+				return true
+			}
 			if title == "" || title == "session" {
 				title = e.i18n.T(MsgSharedUntitled)
 			}
@@ -490,7 +495,7 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 			selected := e.sessions.ActiveSessionID(w.key.peer) == w.sessionID
 			finished := seen[current.ID] || endedSharedLiveTurn(current.Status) != ""
 			running := state == MsgSharedLiveRunning && current.Status == "inProgress"
-			if !finished && state != lastState &&
+			if canDeliver && !finished && state != lastState &&
 				(state == MsgSharedLiveWaitingApproval || state == MsgSharedLiveWaitingInput || (selected && running)) {
 				status := e.i18n.Tf(MsgSharedLiveStatus, e.i18n.T(state), snapshot.Pending)
 				e.send(w.platform, replyCtx, e.i18n.Tf(MsgSharedLiveNotice, title, status))
@@ -499,7 +504,7 @@ func (e *Engine) watchSharedLive(w *sharedLiveWatch, initial *SharedLiveSnapshot
 			now := time.Now()
 			recordedElsewhere := snapshot.Status == "notLoaded" && current.Status == "unverified" &&
 				state != MsgSharedLiveWaitingApproval && state != MsgSharedLiveWaitingInput
-			if selected && !finished && current.ID != "" && (running || recordedElsewhere) {
+			if canDeliver && selected && !finished && current.ID != "" && (running || recordedElsewhere) {
 				interval, hint := e.sharedProgressSettings(w.key.peer)
 				if progress, ready := feedback.progressForUpdate(now, current, interval, recordedElsewhere, firstSnapshot || current.ID == lastTurnID); ready {
 					hint = hint && !e.commandDisabledFor(w.userID, "progress")

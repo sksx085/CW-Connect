@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/chenhg5/cc-connect/core"
 )
@@ -134,15 +135,7 @@ func (p *Platform) sendSingleItem(ctx context.Context, rc *replyContext, item me
 			ContextToken: rc.contextToken,
 		},
 	}
-	err := p.api.sendMessage(ctx, &msg)
-	if err == nil {
-		return nil
-	}
-	if isSendThrottled(err) {
-		return fmt.Errorf("weixin: sendMessage throttled by ilink (ret=-2); "+
-			"the bot is rate-limited and sending during the penalty escalates it, retry the message later: %w", err)
-	}
-	return err
+	return p.api.sendMessage(ctx, &msg, time.Time{})
 }
 
 func mediaFromUploadRef(ref *cdnUploadedRef) *cdnMedia {

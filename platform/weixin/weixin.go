@@ -48,10 +48,9 @@ const (
 
 // sendPath labels the call site that reaches the outbound API so the burst
 // budget can be scoped to where ilink actually throttles us (issue #1742).
-//   - sendPathReply: reactive reply to an inbound user message. Replies have
-//     their own path outside the local proactive-push budget. This covers Reply and also Send with a
-//     reply context taken from an inbound message: the engine sends a turn's
-//     answer through Send (issue #1937).
+//   - sendPathDirectReply: direct response to an inbound user message.
+//   - sendPathReply: deferred response using an inbound reply context, such as
+//     a turn's answer. Both reply paths use the reactive reply budget.
 //   - sendPathPush: proactive push (cron / timer / file transfer / SendImage /
 //     SendFile / SendAudio). Counts against burst_limit.
 //
@@ -61,8 +60,9 @@ const (
 type sendPath string
 
 const (
-	sendPathReply sendPath = "reply"
-	sendPathPush  sendPath = "push"
+	sendPathDirectReply sendPath = "direct_reply"
+	sendPathReply       sendPath = "reply"
+	sendPathPush        sendPath = "push"
 )
 
 // pushBudgetExceededCounter is incremented every time the push-path burst
@@ -86,6 +86,7 @@ func resetPushBudgetExceededCounter() {
 type replyContext struct {
 	peerUserID   string
 	contextToken string
+	receivedAt   time.Time
 	// inbound marks a context built from a received user message
 	// (dispatchInbound). The engine delivers a turn's answer through Send with
 	// this context, so Send uses it to tell a reply from a proactive push.
@@ -265,20 +266,20 @@ func New(opts map[string]any) (core.Platform, error) {
 	}
 
 	p := &Platform{
-		token:           token,
-		baseURL:         baseURL,
-		cdnBaseURL:      cdnBaseURL,
-		allowFrom:       allowFrom,
-		routeTag:        routeTag,
-		stateDir:        stateDir,
-		longPollMS:      lp,
-		accountLabel:    accountLabel,
-		httpClient:      httpClient,
-		cdnHttpClient:   cdnHttpClient,
-		tokens:          make(map[string]string),
-		dedupEnabled:    dedupEnabled,
-		dedup:           core.NewMessageDedup(time.Duration(dedupWindow) * time.Second),
-		typingTickets:   make(map[string]typingTicketEntry),
+		token:            token,
+		baseURL:          baseURL,
+		cdnBaseURL:       cdnBaseURL,
+		allowFrom:        allowFrom,
+		routeTag:         routeTag,
+		stateDir:         stateDir,
+		longPollMS:       lp,
+		accountLabel:     accountLabel,
+		httpClient:       httpClient,
+		cdnHttpClient:    cdnHttpClient,
+		tokens:           make(map[string]string),
+		dedupEnabled:     dedupEnabled,
+		dedup:            core.NewMessageDedup(time.Duration(dedupWindow) * time.Second),
+		typingTickets:    make(map[string]typingTicketEntry),
 		sendQuotaLimit:   burstLimit,
 		sendQuotaWindow:  time.Duration(burstWindow) * time.Second,
 		replyTokenLimit:  replyTokenLimit,
@@ -611,6 +612,7 @@ func (p *Platform) dispatchInbound(ctx context.Context, m *weixinMessage, h core
 		return
 	}
 
+	receivedAt := time.Now()
 	if tok := strings.TrimSpace(m.ContextToken); tok != "" {
 		p.setContextToken(from, tok)
 		p.refreshTypingTicket(ctx, from, tok)
@@ -626,7 +628,7 @@ func (p *Platform) dispatchInbound(ctx context.Context, m *weixinMessage, h core
 		return
 	}
 
-	rc := &replyContext{peerUserID: from, contextToken: strings.TrimSpace(m.ContextToken), inbound: true}
+	rc := &replyContext{peerUserID: from, contextToken: strings.TrimSpace(m.ContextToken), receivedAt: receivedAt, inbound: true}
 	msgID := fmt.Sprintf("%d", m.MessageID)
 	if m.MessageID == 0 {
 		msgID = randomHex(8)
@@ -676,10 +678,9 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// Reply sends a reactive text reply to an inbound user message. It uses the
-// reply path, with the same gateway cooldown as proactive sends.
+// Reply sends a direct response to an inbound user message.
 func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) error {
-	return p.sendChunks(ctx, replyCtx, content, sendPathReply)
+	return p.sendChunks(ctx, replyCtx, content, sendPathDirectReply)
 }
 
 // Send delivers a message the engine did not route through Reply. The engine
@@ -812,7 +813,7 @@ func (p *Platform) checkSendQuota(ctx context.Context, path sendPath) error {
 			return err
 		}
 	}
-	if path == sendPathReply {
+	if path != sendPathPush {
 		return nil
 	}
 	if p.sendQuotaLimit <= 0 || p.sendQuotaWindow <= 0 {
@@ -855,6 +856,11 @@ func (p *Platform) OutboundBackoffUntil() time.Time {
 	return p.api.outboundBackoffUntil()
 }
 
+func (p *Platform) OutboundReplyAvailable(replyCtx any) bool {
+	rc, ok := replyCtx.(*replyContext)
+	return ok && rc != nil && p.api.checkSendRoute(rc.peerUserID, rc.contextToken, time.Time{}) == nil
+}
+
 func (p *Platform) checkReplyTokenBudget(token string) error {
 	token = strings.TrimSpace(token)
 	if p.replyTokenLimit <= 0 || token == "" {
@@ -894,11 +900,14 @@ func (p *Platform) sendChunks(ctx context.Context, replyCtx any, content string,
 	if !ok || rc == nil {
 		return fmt.Errorf("weixin: invalid reply context")
 	}
-	if err := p.checkSendQuota(ctx, path); err != nil {
-		return err
+	delivery := *rc
+	rc = &delivery
+	if path != sendPathDirectReply || rc.contextToken != p.getContextToken(rc.peerUserID) {
+		rc.receivedAt = time.Time{}
 	}
 	if strings.TrimSpace(rc.contextToken) == "" {
 		rc.contextToken = p.getContextToken(rc.peerUserID)
+		rc.receivedAt = time.Time{}
 	}
 	if strings.TrimSpace(rc.contextToken) == "" {
 		slog.Error("weixin: cannot send message - missing context_token",
@@ -910,7 +919,14 @@ func (p *Platform) sendChunks(ctx context.Context, replyCtx any, content string,
 	if strings.TrimSpace(content) == "" {
 		return nil
 	}
-	if path == sendPathReply {
+	if err := p.api.checkSendRoute(rc.peerUserID, rc.contextToken, rc.receivedAt); err != nil {
+		return err
+	}
+	if path == sendPathPush {
+		if err := p.checkSendQuota(ctx, path); err != nil {
+			return err
+		}
+	} else {
 		if err := p.checkReplyTokenBudget(rc.contextToken); err != nil {
 			return err
 		}
@@ -938,41 +954,28 @@ func (p *Platform) sendChunks(ctx context.Context, replyCtx any, content string,
 			if !isSendThrottled(err) {
 				notice := "⚠️ 消息发送不完整，请在终端查看完整结果。"
 				noticeID := "cc-" + randomHex(6)
-				if nerr := p.api.sendText(ctx, rc.peerUserID, notice, rc.contextToken, noticeID); nerr != nil {
+				if nerr := p.api.sendText(ctx, rc.peerUserID, notice, rc.contextToken, noticeID, time.Time{}); nerr != nil {
 					slog.Warn("weixin: failed to send incomplete-delivery notice", "peer", rc.peerUserID, "error", nerr)
 				}
 			}
 			return fmt.Errorf("weixin: send chunk %d/%d: %w", i+1, total, err)
 		}
 	}
-	if path == sendPathReply {
+	if path != sendPathPush {
 		p.recordReplyTokenSend(rc.contextToken)
 	}
 	return nil
 }
 
-// isSendThrottled reports whether err is ilink sendmessage's burst-throttle
-// response (ret=-2 "prepare failed"). This is a bot-wide rate-limit penalty, not a
-// context_token problem: the gateway accepts any (or no) context_token on sends.
+// isSendThrottled reports an ilink ret=-2 refusal or its local delivery hold.
 func isSendThrottled(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "ret=-2")
 }
 
-// sendChunk sends a single chunk. If ilink throttles the send (ret=-2
-// "prepare failed"), it fails fast instead of retrying: live testing showed the
-// penalty is escalated by every send attempt made while it is active, so retrying
-// (e.g. the old 3×500ms loop plus the extra notice send) only prolongs the outage.
+// sendChunk makes one send attempt. The client records the hold on ret=-2.
 func (p *Platform) sendChunk(ctx context.Context, rc *replyContext, chunk string) error {
 	clientID := "cc-" + randomHex(6)
-	err := p.api.sendText(ctx, rc.peerUserID, chunk, rc.contextToken, clientID)
-	if err == nil {
-		return nil
-	}
-	if isSendThrottled(err) {
-		return fmt.Errorf("weixin: sendMessage throttled by ilink (ret=-2); "+
-			"the bot is rate-limited and sending during the penalty escalates it, retry the message later: %w", err)
-	}
-	return err
+	return p.api.sendText(ctx, rc.peerUserID, chunk, rc.contextToken, clientID, rc.receivedAt)
 }
 
 func truncatePreview(s string, max int) string {

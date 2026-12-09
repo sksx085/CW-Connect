@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -42,12 +43,19 @@ type apiClient struct {
 	routeTag   string
 	httpClient *http.Client
 
-	sendMu           sync.Mutex
-	sendBackoffUntil atomic.Int64
-	sendBackoffPath  string
-	sendBackoff      time.Duration
-	minSendInterval  time.Duration
-	lastSendAt       time.Time
+	sendMu          sync.Mutex
+	sendCooldown    atomic.Pointer[sendCooldown]
+	sendBackoffPath string
+	sendBackoff     time.Duration
+	minSendInterval time.Duration
+	lastSendAt      time.Time
+}
+
+type sendCooldown struct {
+	Until            time.Time `json:"until"`
+	WaitForMessageAt time.Time `json:"wait_for_message_after,omitzero"`
+	Peer             string    `json:"peer,omitempty"`
+	RejectedToken    string    `json:"rejected_token_sha256,omitempty"`
 }
 
 func isLoopbackBaseURL(rawURL string) bool {
@@ -95,10 +103,13 @@ func (c *apiClient) loadSendBackoff(path string, window time.Duration) {
 	}
 	data, err := os.ReadFile(path)
 	if err == nil {
-		var until time.Time
-		until, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
-		if err == nil && time.Now().Before(until) {
-			c.sendBackoffUntil.Store(until.UnixNano())
+		var state sendCooldown
+		if err = json.Unmarshal(data, &state); err != nil {
+			// Older releases stored just the deadline.
+			state.Until, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
+		}
+		if err == nil {
+			c.sendCooldown.Store(&state)
 		}
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -107,26 +118,64 @@ func (c *apiClient) loadSendBackoff(path string, window time.Duration) {
 }
 
 func (c *apiClient) outboundBackoffUntil() time.Time {
-	if timestamp := c.sendBackoffUntil.Load(); timestamp != 0 {
-		return time.Unix(0, timestamp)
+	if state := c.sendCooldown.Load(); state != nil {
+		return state.Until
 	}
 	return time.Time{}
 }
 
 func (c *apiClient) checkSendBackoff() error {
-	if until := c.outboundBackoffUntil(); time.Now().Before(until) {
-		return fmt.Errorf("weixin: outbound delivery cooling down after ilink ret=-2 until %s", until.Format(time.RFC3339))
+	return c.checkSendRoute("", "", time.Time{})
+}
+
+func (s *sendCooldown) canTryNewReply(peer, token string, receivedAt time.Time) bool {
+	return s != nil && !s.WaitForMessageAt.IsZero() && receivedAt.After(s.WaitForMessageAt) &&
+		peer == s.Peer && token != "" && tokenDigest(token) != s.RejectedToken
+}
+
+func (c *apiClient) checkSendRoute(peer, token string, receivedAt time.Time) error {
+	state := c.sendCooldown.Load()
+	if state == nil || state.canTryNewReply(peer, token, receivedAt) {
+		return nil
+	}
+	if !state.WaitForMessageAt.IsZero() ||
+		(peer != "" && peer == state.Peer && state.RejectedToken == tokenDigest(token)) {
+		return fmt.Errorf("weixin: waiting for a new reply context after ilink ret=-2")
+	}
+	if time.Now().Before(state.Until) {
+		return fmt.Errorf("weixin: outbound delivery cooling down after ilink ret=-2 until %s", state.Until.Format(time.RFC3339))
 	}
 	return nil
 }
 
-func (c *apiClient) beginSendBackoff() {
-	until := time.Now().Add(c.sendBackoff)
-	c.sendBackoffUntil.Store(until.UnixNano())
-	if c.sendBackoffPath != "" {
-		if err := core.AtomicWriteFile(c.sendBackoffPath, []byte(until.Format(time.RFC3339Nano)+"\n"), 0o600); err != nil {
-			slog.Warn("weixin: persist outbound cooldown", "error", err)
-		}
+func tokenDigest(token string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
+}
+
+func (c *apiClient) beginSendBackoff(peer, token string, waitForMessage bool) {
+	now := time.Now()
+	state := sendCooldown{Until: now.Add(c.sendBackoff)}
+	if previous := c.sendCooldown.Load(); previous != nil {
+		state.Peer, state.RejectedToken = previous.Peer, previous.RejectedToken
+	}
+	if waitForMessage && peer != "" && token != "" {
+		state.WaitForMessageAt = now
+		state.Peer, state.RejectedToken = peer, tokenDigest(token)
+	}
+	c.saveSendCooldown(state)
+}
+
+func (c *apiClient) saveSendCooldown(state sendCooldown) {
+	c.sendCooldown.Store(&state)
+	if c.sendBackoffPath == "" {
+		return
+	}
+	data, err := json.Marshal(state)
+	if err == nil {
+		err = core.AtomicWriteFile(c.sendBackoffPath, data, 0o600)
+	}
+	if err != nil {
+		slog.Warn("weixin: persist outbound cooldown", "error", err)
 	}
 }
 
@@ -237,13 +286,14 @@ func (c *apiClient) getUpdates(ctx context.Context, buf string, timeoutMs int) (
 	return &out, nil
 }
 
-func (c *apiClient) sendMessage(ctx context.Context, msg *sendMessageReq) error {
+func (c *apiClient) sendMessage(ctx context.Context, msg *sendMessageReq, receivedAt time.Time) error {
 	if msg == nil {
 		return fmt.Errorf("weixin: sendMessage: nil request")
 	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	if err := c.checkSendBackoff(); err != nil {
+	peer, token := msg.Msg.ToUserID, msg.Msg.ContextToken
+	if err := c.checkSendRoute(peer, token, receivedAt); err != nil {
 		return err
 	}
 	if c.minSendInterval > 0 && !c.lastSendAt.IsZero() {
@@ -254,9 +304,6 @@ func (c *apiClient) sendMessage(ctx context.Context, msg *sendMessageReq) error 
 				timer.Stop()
 				return ctx.Err()
 			case <-timer.C:
-			}
-			if err := c.checkSendBackoff(); err != nil {
-				return err
 			}
 		}
 	}
@@ -270,22 +317,29 @@ func (c *apiClient) sendMessage(ctx context.Context, msg *sendMessageReq) error 
 	if err != nil {
 		return err
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
 	var resp sendMessageResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return fmt.Errorf("weixin: sendMessage: response json: %w: %s", err, truncateForLog(raw, 256))
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return fmt.Errorf("weixin: sendMessage: response json: %w: %s", err, truncateForLog(raw, 256))
+		}
 	}
 	if resp.Ret != 0 {
 		if resp.Ret == -2 {
-			c.beginSendBackoff()
+			// A rejected deferred send can be retried with credentials from
+			// a newer user message. A refusal on that direct reply still
+			// starts the normal account-wide cooldown.
+			deferredPrepareFailure := receivedAt.IsZero() && resp.Errcode == 0 && strings.EqualFold(strings.TrimSpace(resp.Errmsg), "prepare failed")
+			c.beginSendBackoff(peer, token, deferredPrepareFailure)
 		}
 		slog.Warn("weixin: sendMessage declined by API",
 			"ret", resp.Ret, "errcode", resp.Errcode, "errmsg", resp.Errmsg,
 			"content_len", len(payload))
 		return fmt.Errorf("weixin: sendMessage: ret=%d errcode=%d errmsg=%s",
 			resp.Ret, resp.Errcode, resp.Errmsg)
+	}
+	if state := c.sendCooldown.Load(); state.canTryNewReply(peer, token, receivedAt) {
+		c.saveSendCooldown(sendCooldown{Peer: state.Peer, RejectedToken: state.RejectedToken})
+		slog.Info("weixin: outbound delivery restored on a new inbound context")
 	}
 	return nil
 }
@@ -351,7 +405,7 @@ func (c *apiClient) sendTyping(ctx context.Context, userID, typingTicket string,
 	return err
 }
 
-func (c *apiClient) sendText(ctx context.Context, to, text, contextToken, clientID string) error {
+func (c *apiClient) sendText(ctx context.Context, to, text, contextToken, clientID string, receivedAt time.Time) error {
 	if strings.TrimSpace(contextToken) == "" {
 		return fmt.Errorf("weixin: context_token is required for send")
 	}
@@ -376,5 +430,5 @@ func (c *apiClient) sendText(ctx context.Context, to, text, contextToken, client
 			ContextToken: contextToken,
 		},
 	}
-	return c.sendMessage(ctx, &msg)
+	return c.sendMessage(ctx, &msg, receivedAt)
 }

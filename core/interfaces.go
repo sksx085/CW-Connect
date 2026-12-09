@@ -60,6 +60,11 @@ type OutboundBackoffReporter interface {
 	OutboundBackoffUntil() time.Time
 }
 
+// OutboundReplyAvailability lets a deferred delivery wait for a usable route.
+type OutboundReplyAvailability interface {
+	OutboundReplyAvailable(replyCtx any) bool
+}
+
 // RelayGroupVisibilityTarget is an optional interface for platforms that
 // want to customise the session key used when echoing relay request /
 // response messages into the group chat for visibility.  Platforms that

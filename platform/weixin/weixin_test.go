@@ -86,6 +86,86 @@ func TestSendCooldownBlocksAllOutboundAttemptsAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestDeferredSendRefusalRequiresNewUserReply(t *testing.T) {
+	for _, freshRefused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fresh_reply_refused=%t", freshRefused), func(t *testing.T) {
+			var sends atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/ilink/bot/sendmessage" {
+					_, _ = w.Write([]byte(`{"ret":0}`))
+					return
+				}
+				if attempt := sends.Add(1); attempt == 1 || freshRefused && attempt == 2 {
+					_, _ = w.Write([]byte(`{"ret":-2,"errcode":0,"errmsg":"prepare failed"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"ret":0}`))
+			}))
+			defer server.Close()
+			stateDir := t.TempDir()
+			start := func() *Platform {
+				p, err := New(map[string]any{"token": "fixture", "allow_from": "owner", "base_url": server.URL, "state_dir": stateDir})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p.(*Platform)
+			}
+			p := start()
+			p.setContextToken("owner", "old-context")
+			ctx := t.Context()
+			old, err := p.RestoreSharedLiveReplyCtx(sessionKeyPrefix+"owner", "owner")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Send(ctx, old, "pending completion"); !isSendThrottled(err) {
+				t.Fatalf("expected the gateway's refusal, got %v", err)
+			}
+			saved := *p.api.sendCooldown.Load()
+			saved.Until = time.Now().Add(-time.Minute)
+			p.api.saveSendCooldown(saved)
+			p = start()
+			if p.OutboundReplyAvailable(old) || !isSendThrottled(p.Send(ctx, old, "retry after restart")) || sends.Load() != 1 {
+				t.Fatal("the old send reached the gateway when the timer expired")
+			}
+			var nextID int64
+			deliver := func(token string) error {
+				nextID++
+				var replyErr error
+				p.dispatchInbound(ctx, &weixinMessage{
+					FromUserID: "owner", MessageType: messageTypeUser, ContextToken: token,
+					MessageID: nextID, CreateTimeMs: time.Now().UnixMilli(),
+					ItemList: []messageItem{{Type: messageItemText, TextItem: &textItem{Text: "/now"}}},
+				}, func(_ core.Platform, msg *core.Message) {
+					if err := p.Send(ctx, msg.ReplyCtx, "deferred send"); !isSendThrottled(err) {
+						t.Errorf("deferred delivery used the recovery attempt: %v", err)
+					}
+					replyErr = p.Reply(ctx, msg.ReplyCtx, "direct response")
+				})
+				return replyErr
+			}
+			if err := deliver("old-context"); !isSendThrottled(err) || sends.Load() != 1 {
+				t.Fatalf("reused rejected context: sends=%d err=%v", sends.Load(), err)
+			}
+			err = deliver("new-context")
+			if sends.Load() != 2 {
+				t.Fatalf("expected a single fresh reply, got %d API calls", sends.Load())
+			}
+			if freshRefused {
+				if !isSendThrottled(err) || !time.Now().Before(p.OutboundBackoffUntil()) {
+					t.Fatalf("fresh reply refusal did not retain the gateway cooldown: %v", err)
+				}
+				if err := deliver("another-context"); !isSendThrottled(err) || sends.Load() != 2 {
+					t.Fatalf("retried during the account cooldown: sends=%d err=%v", sends.Load(), err)
+				}
+				return
+			}
+			if err != nil || !p.OutboundBackoffUntil().IsZero() || start().OutboundReplyAvailable(old) {
+				t.Fatalf("fresh reply did not restore delivery while retaining the rejected route: %v", err)
+			}
+		})
+	}
+}
+
 func TestBodyFromItemList_Text(t *testing.T) {
 	got := bodyFromItemList([]messageItem{
 		{Type: messageItemText, TextItem: &textItem{Text: "  hello  "}},
